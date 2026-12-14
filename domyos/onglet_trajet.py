@@ -14,7 +14,7 @@ from . import seance as S
 from . import trajet as T
 
 CARTE, TEXTE, DISCRET = "#1f2630", "#e8edf3", "#8b98a8"
-COULEUR_TRACE, COULEUR_FAIT = "#e0452f", "#f5a524"
+VISIBLE_DEVANT = 300.0  # en seance, la carte ne devoile que les 300 m a venir
 ECART_MIN = 0.75  # on ne change la resistance que si la cible s'eloigne d'au moins 0,75 niveau
 
 
@@ -26,10 +26,11 @@ class OngletTrajet:
         self.trajet: T.Trajet | None = None
         self.etapes_carte: list[tuple[float, float]] = []
         self.marqueurs: list = []
-        self.trace = None
+        self.traces: list = []  # un trait par troncon de difficulte
         self.moi = None  # marqueur de position pendant la seance
         self.moi_seance = None  # idem sur la carte de l'onglet Seance
-        self.trace_seance = None
+        self.traces_seance: list = []  # troncons deja devoiles sur la carte de l'onglet Seance
+        self.partiel_seance = None  # troncon en cours de decouverte
 
         haut = ttk.Frame(page)
         haut.pack(fill="x")
@@ -128,9 +129,9 @@ class OngletTrajet:
             m.delete()
         self.marqueurs.clear()
         self.etapes_carte.clear()
-        if self.trace:
-            self.trace.delete()
-            self.trace = None
+        for trait in self.traces:
+            trait.delete()
+        self.traces.clear()
         self.trajet = None
         self.choix_trajet.set("")
         self.info_trajet.set("Cliquez sur la carte pour poser le départ, les passages et l'arrivée.")
@@ -187,10 +188,11 @@ class OngletTrajet:
 
     def _afficher_trajet(self, trajet: T.Trajet) -> None:
         self.trajet = trajet
-        if self.trace:
-            self.trace.delete()
+        for trait in self.traces:
+            trait.delete()
+        self.traces = [self.carte.set_path(trajet.points_entre(debut, fin), color=T.CATEGORIES[cat][1], width=5)
+                       for debut, fin, cat in trajet.troncons()]
         ligne = self._ligne_trajet(trajet)
-        self.trace = self.carte.set_path(ligne, color=COULEUR_TRACE, width=4)
         lats, lons = [p[0] for p in ligne], [p[1] for p in ligne]
         marge = 0.0005  # evite une boite vide pour un trajet rectiligne
         self.carte.fit_bounding_box((max(lats) + marge, min(lons) - marge), (min(lats) - marge, max(lons) + marge))
@@ -245,7 +247,7 @@ class OngletTrajet:
         # carte a cote des courbes, dans l'onglet Seance : elle suit le cycliste
         self.zone_seance.columnconfigure(1, weight=2, uniform="zone")
         self.carte_seance.grid()
-        self.trace_seance = self.carte_seance.set_path(self._ligne_trajet(self.trajet), color=COULEUR_TRACE, width=4)
+        self._devoiler(0.0)
         self.moi_seance = self.carte_seance.set_marker(depart[0], depart[1], marker_color_circle="#1f8f4e",
                                                        marker_color_outside="#27a85d")
         self.carte_seance.set_position(depart[0], depart[1])
@@ -272,6 +274,7 @@ class OngletTrajet:
         self.moi.set_position(*ici)
         self.moi_seance.set_position(*ici)
         self.carte_seance.set_position(*ici)
+        self._devoiler(s.distance)
         self.info_programme.set(
             f"{t.nom} — km {s.distance / 1000:.2f} / {t.longueur / 1000:.1f}, pente {pente:+.1f} %, "
             f"altitude {t.altitude_a(s.distance):.0f} m, reste {(t.longueur - s.distance) / 1000:.1f} km")
@@ -283,6 +286,24 @@ class OngletTrajet:
         self._dessiner_profil()
         return False
 
+    def _devoiler(self, distance: float) -> None:
+        """Carte de l'onglet Seance : ne montre que le chemin parcouru et les prochains metres."""
+        t = self.seance.trajet
+        horizon = min(t.longueur, distance + VISIBLE_DEVANT)
+        troncons = t.troncons()
+        while len(self.traces_seance) < len(troncons) and troncons[len(self.traces_seance)][1] <= horizon:
+            debut, fin, cat = troncons[len(self.traces_seance)]
+            self.traces_seance.append(
+                self.carte_seance.set_path(t.points_entre(debut, fin), color=T.CATEGORIES[cat][1], width=6))
+        if self.partiel_seance:
+            self.partiel_seance.delete()
+            self.partiel_seance = None
+        if len(self.traces_seance) < len(troncons):
+            debut, _fin, cat = troncons[len(self.traces_seance)]
+            if horizon - debut > 1:
+                self.partiel_seance = self.carte_seance.set_path(
+                    t.points_entre(debut, horizon), color=T.CATEGORIES[cat][1], width=6)
+
     def _fin_trajet(self) -> None:
         """Nettoyage quand la seance s'arrete (appele par _terminer)."""
         if self.moi:
@@ -290,8 +311,11 @@ class OngletTrajet:
             self.moi = None
         if self.moi_seance:
             self.moi_seance.delete()
-            self.trace_seance.delete()
-            self.moi_seance = self.trace_seance = None
+            self.moi_seance = None
+            for trait in self.traces_seance + ([self.partiel_seance] if self.partiel_seance else []):
+                trait.delete()
+            self.traces_seance.clear()
+            self.partiel_seance = None
             self.carte_seance.grid_remove()
             self.zone_seance.columnconfigure(1, weight=0, uniform="")
         self.direct_trajet.set("")
@@ -321,10 +345,14 @@ class OngletTrajet:
             return g + (d - g) * dist / t.longueur, b - (b - h) * (alt - mini) / etendue
 
         fait = self.seance.distance if self._trajet_en_cours() else 0
-        for couleur, partie in ((COULEUR_FAIT, [p for p in pts if p[0] <= fait]), ("#3a4656", [p for p in pts if p[0] >= fait])):
-            if len(partie) >= 2:
-                coords = [v for p in partie for v in xy(*p)]
-                c.create_polygon(xy(partie[0][0], mini)[0], b, *coords, xy(partie[-1][0], mini)[0], b, fill=couleur, outline="")
+        for debut, fin, cat in t.troncons():  # une tranche par troncon, de la couleur de sa difficulte
+            partie = [(debut, t.altitude_a(debut)), *[p for p in pts if debut < p[0] < fin], (fin, t.altitude_a(fin))]
+            coords = [v for p in partie for v in xy(*p)]
+            c.create_polygon(xy(debut, mini)[0], b, *coords, xy(fin, mini)[0], b, fill=T.CATEGORIES[cat][1], outline="")
+        x = d
+        for _maxi, couleur, libelle in reversed(T.CATEGORIES):  # legende, a droite
+            texte = c.create_text(x, 9, anchor="e", fill=couleur, font=("Segoe UI", 9), text="■ " + libelle)
+            x = c.bbox(texte)[0] - 10
         if fait:
             x = xy(min(fait, t.longueur), mini)[0]
             c.create_line(x, h - 6, x, b, fill=TEXTE, width=2)

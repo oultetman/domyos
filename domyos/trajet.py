@@ -17,6 +17,16 @@ from . import seance as S
 URL_BROUTER = "https://brouter.de/brouter"
 FENETRE_PENTE = 60.0  # la pente est mesuree de 60 m derriere a 60 m devant
 PENTE_MAX = 20.0
+PAS_TRONCON = 100.0  # la difficulte est evaluee par pas de 100 m
+
+# Difficulte selon la pente : (pente maximale en %, couleur, libelle)
+CATEGORIES = [(-2.0, "#3d8bfd", "descente"), (2.0, "#2fb344", "plat"), (5.0, "#e6c029", "2–5 %"),
+              (8.0, "#f08c2e", "5–8 %"), (12.0, "#e03131", "8–12 %"), (math.inf, "#9c36b5", "> 12 %")]
+
+
+def categorie(pente: float) -> int:
+    """Indice dans CATEGORIES pour une pente en %."""
+    return next(i for i, (maxi, _c, _l) in enumerate(CATEGORIES) if pente < maxi)
 
 
 def _fichier() -> Path:
@@ -79,6 +89,30 @@ class Trajet:
             return 0.0
         pente = 100 * (self.altitude_a(fin) - self.altitude_a(debut)) / (fin - debut)
         return max(-PENTE_MAX, min(PENTE_MAX, pente))
+
+    def troncons(self) -> list[tuple[float, float, int]]:
+        """Decoupe le trajet en troncons (debut, fin, categorie) de difficulte homogene."""
+        if not hasattr(self, "_troncons"):
+            resultat: list[tuple[float, float, int]] = []
+            debut = 0.0
+            while debut < self.longueur:
+                fin = min(self.longueur, debut + PAS_TRONCON)
+                if self.longueur - fin < PAS_TRONCON / 2:  # pas de miette en fin de trajet
+                    fin = self.longueur
+                cat = categorie(100 * (self.altitude_a(fin) - self.altitude_a(debut)) / max(fin - debut, 1.0))
+                if resultat and resultat[-1][2] == cat:
+                    resultat[-1] = (resultat[-1][0], fin, cat)
+                else:
+                    resultat.append((debut, fin, cat))
+                debut = fin
+            self._troncons = resultat
+        return self._troncons
+
+    def points_entre(self, d0: float, d1: float) -> list[tuple[float, float]]:
+        """Points (lat, lon) de la trace entre deux distances, extremites interpolees."""
+        i0, i1 = bisect_right(self.cumul, d0), bisect_right(self.cumul, d1)
+        milieu = [self.points[i][:2] for i in range(i0, i1) if self.cumul[i] < d1]
+        return [self.position_a(d0), *milieu, self.position_a(d1)]
 
     def profil(self, n: int) -> list[tuple[float, float]]:
         """n points (distance, altitude) regulierement espaces, pour le dessin."""

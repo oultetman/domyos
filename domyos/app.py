@@ -7,6 +7,7 @@ from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
 from . import seance as S
+from . import trajet as T
 from .appareils import Appareil, Mesure, Simulateur, Trouve, VeloFtms, scanner
 from .ble import BoucleBle
 from tkintermapview import TkinterMapView
@@ -289,8 +290,14 @@ class Application(OngletTrajet, tk.Tk):
         self.b_pause.configure(text=texte)
         self.b_pause_t.configure(text=texte)
 
+    def _signaler_activite(self) -> None:
+        """Dit a l'appareil si une seance tourne (le simulateur ne « pedale » qu'en seance)."""
+        if self.appareil:
+            self.appareil.en_seance = self.seance is not None and not self.en_pause
+
     def _pause(self) -> None:
         self.en_pause = not self.en_pause
+        self._signaler_activite()
         self._texte_pause("Reprendre" if self.en_pause else "Pause")
 
     def _terminer(self, bravo: str = "") -> None:
@@ -333,6 +340,7 @@ class Application(OngletTrajet, tk.Tk):
     # ----------------------------------------------------------- affichage
     def _maj_commandes(self) -> None:
         connecte, en_seance = self.appareil is not None, self.seance is not None
+        self._signaler_activite()
         reglable = "normal" if connecte and self.appareil.regle_resistance else "disabled"
         for w in (self.b_moins, self.b_plus, self.curseur):
             w.configure(state=reglable)
@@ -369,12 +377,18 @@ class Application(OngletTrajet, tk.Tk):
             c.create_text(larg / 2, haut / 2, fill=DISCRET, text="Le graphique de la séance s'affichera ici")
             return
         g, d, h, b = 12, larg - 12, 26, haut - 12
-        total = max(programme.duree if programme else 0, points[-1][0], 60)
+        en_direct = self.seance is not None and points is self.seance.points
+        trajet = self.seance.trajet if en_direct else None
+        # sur un trajet l'axe horizontal est la distance (les courbes se posent sur le profil), sinon le temps
+        col_x = 6 if trajet else 0
+        total = trajet.longueur if trajet else max(programme.duree if programme else 0, points[-1][0], 60)
         res_max = max([self.appareil.res_max if self.appareil else 16] + [p[5] or 0 for p in points])
 
         def x(t: float) -> float:
-            return g + (d - g) * t / total
+            return g + (d - g) * min(t, total) / total
 
+        if trajet:
+            self._fond_profil(c, trajet, x, h, b)
         if programme:  # profil prevu, en fond
             t = 0
             for duree, res in programme.etapes:
@@ -388,11 +402,48 @@ class Application(OngletTrajet, tk.Tk):
             coords = []
             for p in points[::pas]:
                 if p[colonne] is not None:
-                    coords += [x(p[0]), b - (b - h) * min(p[colonne], maxi) / maxi]
+                    coords += [x(p[col_x]), b - (b - h) * min(p[colonne], maxi) / maxi]
             if len(coords) >= 4:
                 c.create_line(*coords, fill=COULEURS[nom], width=2 if nom != "resistance" else 1)
             c.create_text(g + 4 + n * 100, 12, anchor="w", fill=COULEURS[nom], text="— " + nom, font=("Segoe UI", 9))
-        c.create_text(d, 12, anchor="e", fill=DISCRET, text=hms(total), font=("Segoe UI", 9))
+        c.create_text(d, 12, anchor="e", fill=DISCRET, font=("Segoe UI", 9),
+                      text=f"{total / 1000:.1f} km" if trajet else hms(total))
+        if en_direct and not trajet:  # repere « vous etes ici » (sur un trajet, _fond_profil le dessine)
+            c.create_line(x(points[-1][0]), h, x(points[-1][0]), b, fill=TEXTE, dash=(3, 3))
+
+    def _fond_profil(self, c: tk.Canvas, t, x, h: float, b: float) -> None:
+        """Fond du graphique pendant un trajet : profil d'altitude, partie parcourue coloree, position."""
+        fait = min(self.seance.distance, t.longueur)
+        pts = t.profil(300)
+        mini = min(a for _, a in pts)
+        etendue = max(max(a for _, a in pts) - mini, 20)
+
+        def y(alt: float) -> float:
+            return b - (b - h) * 0.85 * (alt - mini) / etendue - 4
+
+        def tranche(debut: float, fin: float, couleur: str) -> None:
+            partie = [(debut, t.altitude_a(debut)), *[p for p in pts if debut < p[0] < fin], (fin, t.altitude_a(fin))]
+            c.create_polygon(x(debut), b, *[v for dist, alt in partie for v in (x(dist), y(alt))], x(fin), b,
+                             fill=couleur, outline="")
+
+        tranche(fait, t.longueur, "#2a323f")  # reste a parcourir : gris, sans devoiler la difficulte
+        for debut, fin, cat in t.troncons():
+            if debut >= fait:
+                break
+            tranche(debut, min(fin, fait), self._assombrir(T.CATEGORIES[cat][1]))
+        xf, yf = x(fait), y(t.altitude_a(fait))
+        c.create_line(xf, h, xf, b, fill=TEXTE, width=2)
+        c.create_oval(xf - 6, yf - 6, xf + 6, yf + 6, fill="#27a85d", outline=TEXTE, width=2)
+        c.create_text(xf + 10 if xf < (x(0) + x(t.longueur)) / 2 else xf - 10, h + 8, fill=TEXTE, font=("Segoe UI", 9),
+                      anchor="w" if xf < (x(0) + x(t.longueur)) / 2 else "e",
+                      text=f"km {fait / 1000:.2f} · {t.altitude_a(fait):.0f} m")
+
+    @staticmethod
+    def _assombrir(couleur: str, part: float = 0.45) -> str:
+        """Melange une couleur avec le fond, pour que les courbes restent lisibles par-dessus."""
+        fond = (0x1f, 0x26, 0x30)
+        rvb = [int(couleur[i:i + 2], 16) for i in (1, 3, 5)]
+        return "#" + "".join(f"{round(v * part + f * (1 - part)):02x}" for v, f in zip(rvb, fond))
 
     # ---------------------------------------------------- onglet programmes
     def _onglet_programmes(self, onglets: ttk.Notebook) -> None:

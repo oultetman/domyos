@@ -54,6 +54,7 @@ class Appareil:
 
     def __init__(self, sur_evenement: Callable[[str, object], None]):
         self.sur_evenement = sur_evenement
+        self.en_seance = False  # tenu a jour par l'interface : une seance est en cours, hors pause
 
     async def connecter(self) -> None: ...
     async def deconnecter(self) -> None: ...
@@ -86,6 +87,10 @@ class Simulateur(Appareil):
         cadence = 75.0
         while True:
             await asyncio.sleep(1)
+            if not self.en_seance:  # personne ne pedale hors seance : tout reste a zero
+                self.sur_evenement("mesure", Mesure(vitesse=0.0, cadence=0.0, puissance=0.0, distance=self._distance,
+                                                    calories=self._kcal, fc=0, resistance=self._res))
+                continue
             cadence = min(105, max(55, cadence + random.uniform(-2.5, 2.5)))
             puissance = cadence * (0.55 + 0.17 * self._res)
             vitesse = 3.6 * (puissance / 0.32) ** (1 / 3)
