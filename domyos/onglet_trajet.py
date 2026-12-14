@@ -135,6 +135,7 @@ class OngletTrajet:
         self.choix_trajet.set("")
         self.info_trajet.set("Cliquez sur la carte pour poser le départ, les passages et l'arrivée.")
         self._dessiner_profil()
+        self._maj_liste_programmes()
         self._maj_commandes()
 
     def _calculer(self) -> None:
@@ -197,6 +198,8 @@ class OngletTrajet:
         self.nom_trajet.insert(0, trajet.nom)
         self.info_trajet.set(f"{trajet.nom} : {trajet.longueur / 1000:.1f} km, dénivelé + {trajet.denivele:.0f} m")
         self._dessiner_profil()
+        self._maj_liste_programmes()
+        self.choix_programme.current(1 + len(self.programmes))  # preselectionne dans l'onglet Seance
         self._maj_commandes()
 
     # ------------------------------------------------------- mes trajets
@@ -218,6 +221,8 @@ class OngletTrajet:
         T.enregistrer_trajets(self.trajets)
         self.choix_trajet.configure(values=sorted(self.trajets))
         self.choix_trajet.set(nom)
+        self._maj_liste_programmes()
+        self.choix_programme.current(1 + len(self.programmes))
         self.info_trajet.set(f"Trajet « {nom} » enregistré.")
 
     def _supprimer_trajet(self) -> None:

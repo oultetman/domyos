@@ -122,7 +122,7 @@ class Application(OngletTrajet, tk.Tk):
         self.b_plus.pack(side="left", padx=(2, 20))
 
         ttk.Label(commandes, text="Programme").pack(side="left")
-        self.choix_programme = ttk.Combobox(commandes, state="readonly", width=30)
+        self.choix_programme = ttk.Combobox(commandes, state="readonly", width=34)
         self.choix_programme.pack(side="left", padx=8)
         self.b_depart = ttk.Button(commandes, text="Démarrer", style="Go.TButton", command=self._demarrer)
         self.b_depart.pack(side="left")
@@ -264,9 +264,23 @@ class Application(OngletTrajet, tk.Tk):
     # -------------------------------------------------------------- seance
     def _programme_choisi(self) -> S.Programme | None:
         n = self.choix_programme.current()
-        return self.programmes[n - 1] if n > 0 else None
+        return self.programmes[n - 1] if 0 < n <= len(self.programmes) else None
+
+    def _trajets_proposes(self) -> list:
+        """Trajets offerts dans la liste « Programme » : celui affiche sur la carte, puis les enregistres."""
+        actuel = getattr(self, "trajet", None)
+        autres = [t for nom, t in sorted(getattr(self, "trajets", {}).items()) if not actuel or nom != actuel.nom]
+        return ([actuel] if actuel else []) + autres
 
     def _demarrer(self) -> None:
+        n = self.choix_programme.current() - 1 - len(self.programmes)
+        if n >= 0:  # un trajet est choisi : meme depart que « Rouler ce trajet »
+            trajet = self._trajets_proposes()[n]
+            if trajet is not self.trajet:
+                self._effacer_trajet()
+                self._afficher_trajet(trajet)
+            self._demarrer_trajet()
+            return
         self.seance = S.Seance(programme=self._programme_choisi())
         self.en_pause = False
         self._maj_commandes()
@@ -412,8 +426,13 @@ class Application(OngletTrajet, tk.Tk):
         self._maj_liste_programmes()
 
     def _maj_liste_programmes(self) -> None:
-        self.choix_programme.configure(values=["Séance libre", *[f"{p.nom} ({hms(p.duree)})" for p in self.programmes]])
-        if self.choix_programme.current() < 0 or self.choix_programme.current() > len(self.programmes):
+        choisi = self.choix_programme.get()
+        valeurs = ["Séance libre", *[f"{p.nom} ({hms(p.duree)})" for p in self.programmes],
+                   *[f"Trajet : {t.nom} ({t.longueur / 1000:.1f} km)" for t in self._trajets_proposes()]]
+        self.choix_programme.configure(values=valeurs)
+        if choisi in valeurs:
+            self.choix_programme.set(choisi)
+        else:
             self.choix_programme.current(0)
         if hasattr(self, "liste_prog"):
             self.liste_prog.delete(0, "end")
