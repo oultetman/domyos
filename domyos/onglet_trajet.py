@@ -8,11 +8,12 @@ import dataclasses
 import os
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from tkintermapview import TkinterMapView
 
 from . import seance as S
+from . import mapillary as M
 from . import trajet as T
 from . import video as V
 
@@ -77,6 +78,8 @@ class OngletTrajet:
         ligne3.pack(fill="x", pady=(0, 6))
         ttk.Label(ligne3, text="Vidéo").pack(side="left")
         ttk.Button(ligne3, text="Associer une vidéo…", command=self._associer_video).pack(side="left", padx=6)
+        self.b_mapillary = ttk.Button(ligne3, text="Créer depuis Mapillary…", command=self._creer_mapillary)
+        self.b_mapillary.pack(side="left", padx=(0, 6))
         self.b_caler = ttk.Button(ligne3, text="Caler la vidéo…", command=self._caler_video)
         self.b_caler.pack(side="left")
         ttk.Label(ligne3, text="Décalage (s)").pack(side="left", padx=(12, 4))
@@ -353,6 +356,58 @@ class OngletTrajet:
             else:
                 self.info_video.set(os.path.basename(chemin) + " — calée d'après les dates ; "
                                                                "vérifiez avec « Caler la vidéo… »")
+
+    def _creer_mapillary(self) -> None:
+        """Fabrique la video du trajet affiche a partir des photos de rue Mapillary."""
+        t = self.trajet
+        if self._trajet_en_cours() or not V.disponible():
+            return
+        if not t:
+            messagebox.showinfo("Mapillary", "Tracez ou ouvrez d'abord un trajet.")
+            return
+        if t.video and not messagebox.askyesno("Mapillary", "Ce trajet a déjà une vidéo. La remplacer par une vidéo "
+                                                            "fabriquée avec les photos Mapillary ?"):
+            return
+        jeton = M.lire_jeton()
+        if not jeton:
+            jeton = simpledialog.askstring(
+                "Jeton Mapillary", "Collez votre jeton d'accès Mapillary (« Client Token »).\n\n"
+                f"Il s'obtient gratuitement sur {M.PAGE_JETON} : créez un compte, puis\n"
+                "« Register application », et copiez le « Client Token » de l'application.\n"
+                "Il sera conservé sur ce PC, dans le dossier donnees.", parent=self)
+            if not jeton or not jeton.strip():
+                return
+            M.enregistrer_jeton(jeton)
+            jeton = jeton.strip()
+        self.b_mapillary.configure(state="disabled")
+        self.info_video.set("Recherche des photos Mapillary…")
+
+        def travail() -> None:
+            try:
+                resultat = M.creer_video(t, jeton, lambda m: self.file.put(("progression_video", m)))
+                self.file.put(("mapillary", (t, *resultat)))
+            except Exception as e:
+                self.file.put(("mapillary", e))
+
+        threading.Thread(target=travail, daemon=True).start()
+
+    def _recu_progression_video(self, message: str) -> None:
+        self.info_video.set(message)
+
+    def _recu_mapillary(self, resultat) -> None:
+        self.b_mapillary.configure(state="normal")
+        if isinstance(resultat, Exception):
+            self._maj_video()
+            if "jeton" in str(resultat):
+                M.enregistrer_jeton("")  # il sera redemande au prochain essai
+            messagebox.showerror("Mapillary", f"Vidéo non créée : {resultat}")
+            return
+        t, chemin, nombre, couvert = resultat
+        t.video, t.temps, t.decalage, t.depart = chemin, M.horaires(t), 0.0, None
+        self._sauver_si_enregistre()
+        if t is self.trajet:
+            self._maj_video()
+            self.info_video.set(f"{nombre} photos, {couvert:.0%} du trajet couvert — © contributeurs Mapillary, CC BY-SA")
 
     def _decalage_change(self) -> None:
         try:
