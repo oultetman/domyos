@@ -1,2 +1,3 @@
 bleak>=1.0
 tkintermapview>=1.29
+python-vlc>=3.0

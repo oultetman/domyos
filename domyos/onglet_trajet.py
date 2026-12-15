@@ -4,6 +4,8 @@ Classe a melanger dans Application (elle utilise self.file, self.seance, self.ap
 """
 from __future__ import annotations
 
+import dataclasses
+import os
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -12,8 +14,13 @@ from tkintermapview import TkinterMapView
 
 from . import seance as S
 from . import trajet as T
+from . import video as V
 
 CARTE, TEXTE, DISCRET = "#1f2630", "#e8edf3", "#8b98a8"
+FONDS = {  # fonds de carte : plan OpenStreetMap ou photos aeriennes Esri World Imagery
+    False: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    True: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+}
 VISIBLE_DEVANT = 300.0  # en seance, la carte ne devoile que les 300 m a venir
 ECART_MIN = 0.75  # on ne change la resistance que si la cible s'eloigne d'au moins 0,75 niveau
 
@@ -31,9 +38,11 @@ class OngletTrajet:
         self.moi_seance = None  # idem sur la carte de l'onglet Seance
         self.traces_seance: list = []  # troncons deja devoiles sur la carte de l'onglet Seance
         self.partiel_seance = None  # troncon en cours de decouverte
+        self.lecteur: V.LecteurVideo | None = None  # video du trajet pendant la seance
 
         haut = ttk.Frame(page)
         haut.pack(fill="x")
+        ttk.Button(haut, text="Nouveau", command=self._nouveau_trajet).pack(side="left", padx=(0, 14))
         self.adresse = ttk.Entry(haut, width=26)
         self.adresse.pack(side="left")
         self.adresse.bind("<Return>", lambda _e: self._chercher_adresse())
@@ -41,8 +50,15 @@ class OngletTrajet:
         self.b_calcul = ttk.Button(haut, text="Calculer l'itinéraire", style="Go.TButton", command=self._calculer)
         self.b_calcul.pack(side="left")
         ttk.Button(haut, text="Annuler le point", command=self._annuler_point).pack(side="left", padx=4)
-        ttk.Button(haut, text="Effacer", command=self._effacer_trajet).pack(side="left")
         ttk.Button(haut, text="Importer un GPX…", command=self._importer_gpx).pack(side="left", padx=4)
+        self.satellite = False
+        self.b_satellite = ttk.Button(haut, text="Vue satellite", command=self._basculer_satellite)
+        self.b_satellite.pack(side="right")
+        # le meme bouton, pose sur la carte de l'onglet Seance
+        self.b_satellite_seance = tk.Button(
+            self.carte_seance, text="Satellite", command=self._basculer_satellite, bd=0, bg="#2c3644", fg=TEXTE,
+            activebackground="#3a4656", activeforeground=TEXTE, cursor="hand2", font=("Segoe UI", 9), padx=8, pady=2)
+        self.b_satellite_seance.place(relx=1.0, x=-8, y=8, anchor="ne")
 
         ligne2 = ttk.Frame(page)
         ligne2.pack(fill="x", pady=6)
@@ -56,6 +72,25 @@ class OngletTrajet:
         ttk.Button(ligne2, text="Supprimer", command=self._supprimer_trajet).pack(side="left")
         self.info_trajet = tk.StringVar(value="Cliquez sur la carte pour poser le départ, les passages et l'arrivée.")
         ttk.Label(ligne2, textvariable=self.info_trajet, style="Discret.TLabel").pack(side="left", padx=12)
+
+        ligne3 = ttk.Frame(page)  # video filmee sur le trajet
+        ligne3.pack(fill="x", pady=(0, 6))
+        ttk.Label(ligne3, text="Vidéo").pack(side="left")
+        ttk.Button(ligne3, text="Associer une vidéo…", command=self._associer_video).pack(side="left", padx=6)
+        self.b_caler = ttk.Button(ligne3, text="Caler la vidéo…", command=self._caler_video)
+        self.b_caler.pack(side="left")
+        ttk.Label(ligne3, text="Décalage (s)").pack(side="left", padx=(12, 4))
+        self.decalage = tk.DoubleVar(value=0.0)
+        self.champ_decalage = ttk.Spinbox(ligne3, from_=-36000, to=36000, increment=0.5, width=8, format="%.1f",
+                                          textvariable=self.decalage, command=self._decalage_change)
+        self.champ_decalage.pack(side="left")
+        self.champ_decalage.bind("<Return>", lambda _e: self._decalage_change())
+        self.champ_decalage.bind("<FocusOut>", lambda _e: self._decalage_change())
+        self.b_retirer = ttk.Button(ligne3, text="Retirer", command=self._retirer_video)
+        self.b_retirer.pack(side="left", padx=6)
+        self.info_video = tk.StringVar()
+        ttk.Label(ligne3, textvariable=self.info_video, style="Discret.TLabel").pack(side="left", padx=6)
+        self._maj_video()
 
         bas = ttk.Frame(page)
         bas.pack(side="bottom", fill="x", pady=(6, 0))
@@ -85,6 +120,14 @@ class OngletTrajet:
         self.carte.set_zoom(6)
         self.carte.add_left_click_map_command(self._clic_carte)
         self._maj_commandes()
+
+    def _basculer_satellite(self) -> None:
+        """Passe les deux cartes du plan aux photos satellite, ou l'inverse."""
+        self.satellite = not self.satellite
+        for carte in (self.carte, self.carte_seance):
+            carte.set_tile_server(FONDS[self.satellite], max_zoom=19)
+        self.b_satellite.configure(text="Vue plan" if self.satellite else "Vue satellite")
+        self.b_satellite_seance.configure(text="Plan" if self.satellite else "Satellite")
 
     # ------------------------------------------------------------ edition
     def _trajet_en_cours(self) -> bool:
@@ -122,6 +165,14 @@ class OngletTrajet:
             self.etapes_carte.pop()
             self.marqueurs.pop().delete()
 
+    def _nouveau_trajet(self) -> None:
+        """Repart d'une carte vide pour tracer un autre trajet (les trajets enregistres sont conserves)."""
+        if self._trajet_en_cours():
+            self.info_trajet.set("Terminez la séance en cours avant de créer un nouveau trajet.")
+            return
+        self._effacer_trajet()
+        self.nom_trajet.delete(0, "end")
+
     def _effacer_trajet(self) -> None:
         if self._trajet_en_cours():
             return
@@ -136,6 +187,7 @@ class OngletTrajet:
         self.choix_trajet.set("")
         self.info_trajet.set("Cliquez sur la carte pour poser le départ, les passages et l'arrivée.")
         self._dessiner_profil()
+        self._maj_video()
         self._maj_liste_programmes()
         self._maj_commandes()
 
@@ -200,6 +252,7 @@ class OngletTrajet:
         self.nom_trajet.insert(0, trajet.nom)
         self.info_trajet.set(f"{trajet.nom} : {trajet.longueur / 1000:.1f} km, dénivelé + {trajet.denivele:.0f} m")
         self._dessiner_profil()
+        self._maj_video()
         self._maj_liste_programmes()
         self.choix_programme.current(1 + len(self.programmes))  # preselectionne dans l'onglet Seance
         self._maj_commandes()
@@ -218,7 +271,7 @@ class OngletTrajet:
         if not self.trajet or not nom:
             self.info_trajet.set("Calculez d'abord un itinéraire et donnez-lui un nom.")
             return
-        self.trajet = T.Trajet(nom, self.trajet.points)
+        self.trajet = dataclasses.replace(self.trajet, nom=nom)  # garde les horaires et la video
         self.trajets[nom] = self.trajet
         T.enregistrer_trajets(self.trajets)
         self.choix_trajet.configure(values=sorted(self.trajets))
@@ -235,18 +288,182 @@ class OngletTrajet:
             self.choix_trajet.configure(values=sorted(self.trajets))
             self._effacer_trajet()
 
+    # --------------------------------------------------------------- video
+    def _maj_video(self) -> None:
+        """Met a jour la ligne « Video » selon le trajet affiche."""
+        t = self.trajet
+        a_video = bool(t and t.video)
+        self.b_caler.configure(state="normal" if a_video else "disabled")
+        self.b_retirer.configure(state="normal" if a_video else "disabled")
+        self.champ_decalage.configure(state="normal" if a_video else "disabled")
+        self.decalage.set(t.decalage if a_video else 0.0)
+        if not V.disponible():
+            self.info_video.set("VLC n'est pas installé : pas de vidéo possible")
+        elif not t:
+            self.info_video.set("")
+        elif a_video:
+            manque = "" if os.path.exists(t.video) else "  (fichier introuvable !)"
+            self.info_video.set(os.path.basename(t.video) + manque)
+        elif t.temps:
+            self.info_video.set("aucune — ce trajet est horodaté, vous pouvez lui associer sa vidéo")
+        else:
+            self.info_video.set("impossible ici : il faut un GPX enregistré pendant le tournage")
+
+    def _sauver_si_enregistre(self) -> None:
+        if self.trajet and self.trajets.get(self.trajet.nom) is self.trajet:
+            T.enregistrer_trajets(self.trajets)
+
+    def _associer_video(self) -> None:
+        t = self.trajet
+        if self._trajet_en_cours() or not V.disponible():
+            return
+        if not t or not t.temps:
+            messagebox.showinfo("Vidéo", "Importez d'abord le fichier GPX enregistré pendant le tournage "
+                                         "(bouton « Importer un GPX… ») : ses horaires servent à synchroniser la vidéo.")
+            return
+        fichiers = filedialog.askopenfilenames(
+            title="Vidéo du trajet (plusieurs fichiers = morceaux d'un même tournage)",
+            filetypes=[("Vidéos", "*.mp4 *.mov *.mkv *.avi *.m4v"), ("Tous les fichiers", "*.*")])
+        if not fichiers:
+            return
+        self.info_video.set("Assemblage des morceaux…" if len(fichiers) > 1 else "Lecture de la vidéo…")
+
+        def travail() -> None:
+            try:
+                chemin = V.assembler(list(fichiers)) if len(fichiers) > 1 else fichiers[0]
+                self.file.put(("video", (t, chemin, V.estimer_decalage(chemin, t.depart, t.temps[-1]))))
+            except Exception as e:
+                self.file.put(("video", e))
+
+        threading.Thread(target=travail, daemon=True).start()
+
+    def _recu_video(self, resultat) -> None:
+        if isinstance(resultat, Exception):
+            self._maj_video()
+            messagebox.showerror("Vidéo", f"Impossible d'utiliser cette vidéo : {resultat}")
+            return
+        t, chemin, estimation = resultat
+        t.video, t.decalage = chemin, estimation if estimation is not None else 0.0
+        self._sauver_si_enregistre()
+        if t is self.trajet:
+            self._maj_video()
+            if estimation is None:
+                self.info_video.set(os.path.basename(chemin) + " — calage automatique impossible : "
+                                                               "cliquez sur « Caler la vidéo… »")
+            else:
+                self.info_video.set(os.path.basename(chemin) + " — calée d'après les dates ; "
+                                                               "vérifiez avec « Caler la vidéo… »")
+
+    def _decalage_change(self) -> None:
+        try:
+            valeur = float(self.decalage.get())
+        except (tk.TclError, ValueError):
+            return
+        if self.trajet and self.trajet.video and valeur != self.trajet.decalage:
+            self.trajet.decalage = valeur
+            self._sauver_si_enregistre()
+
+    def _retirer_video(self) -> None:
+        if self.trajet and not self._trajet_en_cours():
+            self.trajet.video, self.trajet.decalage = None, 0.0
+            self._sauver_si_enregistre()
+            self._maj_video()
+
+    def _caler_video(self) -> None:
+        """Fenetre de calage : on montre l'instant du film ou l'on se met a rouler."""
+        t = self.trajet
+        if not t or not t.video or self._trajet_en_cours():
+            return
+        if not os.path.exists(t.video):
+            messagebox.showerror("Vidéo", f"Fichier introuvable :\n{t.video}")
+            return
+        f = tk.Toplevel(self)
+        f.title("Caler la vidéo sur le trajet")
+        f.configure(bg="#14181f")
+        f.geometry("1000x660")
+        f.transient(self)
+        ttk.Label(f, wraplength=960, justify="left", text=(
+            "Amenez la vidéo à l'instant précis où vous commencez à rouler, puis validez. "
+            f"D'après le GPX, vous démarrez {t.premier_mouvement():.0f} s après le début de l'enregistrement de la trace.")
+                  ).pack(anchor="w", padx=12, pady=(10, 6))
+        ecran = tk.Frame(f, bg="black")
+        ecran.pack(fill="both", expand=True, padx=12)
+        f.update()
+        lecteur = V.LecteurVideo(ecran)
+        lecteur.ouvrir(t.video, max(0.0, t.premier_mouvement() + t.decalage))
+        instant = tk.DoubleVar(value=lecteur.position)
+        texte = tk.StringVar()
+        en_lecture = [False]
+
+        def aller(valeur: float) -> None:
+            valeur = min(max(valeur, 0.0), lecteur.duree)
+            instant.set(valeur)
+            lecteur.aller(valeur)
+            texte.set(f"{int(valeur) // 60:02d}:{valeur % 60:04.1f} / {int(lecteur.duree) // 60:02d}:{lecteur.duree % 60:02.0f}")
+
+        def lecture() -> None:
+            en_lecture[0] = not en_lecture[0]
+            lecteur.pause(not en_lecture[0])
+            b_lecture.configure(text="Pause" if en_lecture[0] else "Lecture")
+
+        def suivi() -> None:
+            if not f.winfo_exists():
+                return
+            if en_lecture[0]:
+                instant.set(lecteur.position)
+                texte.set(f"{int(instant.get()) // 60:02d}:{instant.get() % 60:04.1f} / "
+                          f"{int(lecteur.duree) // 60:02d}:{lecteur.duree % 60:02.0f}")
+            f.after(250, suivi)
+
+        def fermer(valider: bool) -> None:
+            if valider:
+                t.decalage = round((lecteur.position if en_lecture[0] else instant.get()) - t.premier_mouvement(), 1)
+                self._sauver_si_enregistre()
+                self._maj_video()
+            lecteur.fermer()
+            f.destroy()
+
+        ttk.Scale(f, from_=0, to=max(lecteur.duree, 1), variable=instant,
+                  command=lambda v: aller(float(v))).pack(fill="x", padx=12, pady=(8, 2))
+        barre = ttk.Frame(f)
+        barre.pack(fill="x", padx=12, pady=(2, 12))
+        for libelle, pas in (("−10 s", -10), ("−1 s", -1), ("−0,2 s", -0.2), ("+0,2 s", 0.2), ("+1 s", 1), ("+10 s", 10)):
+            ttk.Button(barre, text=libelle, width=7, command=lambda p=pas: aller(instant.get() + p)).pack(side="left", padx=2)
+        b_lecture = ttk.Button(barre, text="Lecture", command=lecture)
+        b_lecture.pack(side="left", padx=10)
+        ttk.Label(barre, textvariable=texte).pack(side="left")
+        ttk.Button(barre, text="Annuler", command=lambda: fermer(False)).pack(side="right")
+        ttk.Button(barre, text="C'est ici que je démarre", style="Go.TButton",
+                   command=lambda: fermer(True)).pack(side="right", padx=6)
+        f.protocol("WM_DELETE_WINDOW", lambda: fermer(False))
+        aller(instant.get())
+        suivi()
+
     # -------------------------------------------------------------- seance
     def _demarrer_trajet(self) -> None:
         if not self.appareil or not self.trajet or self.seance:
             return
+        self._nouvelle_vue()
         self.seance = S.Seance(trajet=self.trajet)
         self.en_pause = False
         depart = self.trajet.points[0]
         self.moi = self.carte.set_marker(depart[0], depart[1], text="Vous",
                                          marker_color_circle="#1f8f4e", marker_color_outside="#27a85d")
-        # carte a cote des courbes, dans l'onglet Seance : elle suit le cycliste
-        self.zone_seance.columnconfigure(1, weight=2, uniform="zone")
-        self.carte_seance.grid()
+        # carte a cote des courbes, dans l'onglet Seance : elle suit le cycliste ; avec la video si le trajet est filme
+        avec_video = bool(self.trajet.video and self.trajet.temps and V.disponible() and os.path.exists(self.trajet.video))
+        self._disposer_seance("video" if avec_video else "carte")
+        self._onglets.select(0)
+        if avec_video:
+            self.update_idletasks()  # VLC a besoin d'une fenetre deja affichee
+            try:
+                self.lecteur = V.LecteurVideo(self.cadre_video)
+                self.lecteur.ouvrir(self.trajet.video, self.trajet.instant_video(0.0))
+            except Exception as e:
+                self.lecteur = None
+                self._disposer_seance("carte")
+                self.message.set(f"Vidéo illisible : {e}")
+        elif self.trajet.video:
+            self.message.set("Vidéo introuvable ou VLC absent : séance sans vidéo")
         self._devoiler(0.0)
         self.moi_seance = self.carte_seance.set_marker(depart[0], depart[1], marker_color_circle="#1f8f4e",
                                                        marker_color_outside="#27a85d")
@@ -279,6 +496,13 @@ class OngletTrajet:
             f"{t.nom} — km {s.distance / 1000:.2f} / {t.longueur / 1000:.1f}, pente {pente:+.1f} %, "
             f"altitude {t.altitude_a(s.distance):.0f} m, reste {(t.longueur - s.distance) / 1000:.1f} km")
         e = self.etat
+        if self.lecteur:
+            self.lecteur.suivre(t.instant_video(s.distance), (e.get("vitesse") or 0) / 3.6, t.vitesse_filmee(s.distance))
+            fc = f"{e['fc']:.0f} bpm   ·   " if e.get("fc") else ""
+            self.stats_video.set(
+                f"{e.get('vitesse') or 0:.1f} km/h   ·   {e.get('puissance') or 0:.0f} W   ·   "
+                f"{e.get('cadence') or 0:.0f} tr/min   ·   {fc}résistance {self.res_voulue}   ·   "
+                f"{s.distance / 1000:.2f} km   ·   {s.duree // 60:02d}:{s.duree % 60:02d}   ·   {s.calories:.0f} kcal")
         self.direct_trajet.set(
             f"km {s.distance / 1000:.2f} / {t.longueur / 1000:.1f}   ·   pente {pente:+.1f} %   ·   "
             f"altitude {t.altitude_a(s.distance):.0f} m   ·   résistance {self.res_voulue}   ·   "
@@ -316,8 +540,11 @@ class OngletTrajet:
                 trait.delete()
             self.traces_seance.clear()
             self.partiel_seance = None
-            self.carte_seance.grid_remove()
-            self.zone_seance.columnconfigure(1, weight=0, uniform="")
+            if self.lecteur:
+                self.lecteur.fermer()
+                self.lecteur = None
+            self.stats_video.set("")
+            self._disposer_seance("simple")
         self.direct_trajet.set("")
         self._dessiner_profil()
 

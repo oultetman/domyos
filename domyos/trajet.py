@@ -10,6 +10,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from bisect import bisect_right
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import seance as S
@@ -45,6 +46,10 @@ class Trajet:
     nom: str
     points: list[tuple[float, float, float]]  # (latitude, longitude, altitude en m)
     cumul: list[float] = field(default_factory=list, repr=False)  # distance depuis le depart, par point
+    temps: list[float] | None = field(default=None, repr=False)  # secondes depuis le depart (GPX horodate)
+    depart: float | None = None  # date du premier point (secondes Unix), pour caler la video
+    video: str | None = None  # fichier video filme sur ce trajet
+    decalage: float = 0.0  # instant de la video (s) qui correspond au premier point du GPX
 
     def __post_init__(self):
         self.cumul = [0.0]
@@ -89,6 +94,27 @@ class Trajet:
             return 0.0
         pente = 100 * (self.altitude_a(fin) - self.altitude_a(debut)) / (fin - debut)
         return max(-PENTE_MAX, min(PENTE_MAX, pente))
+
+    # ------------------------------------------------------------- video
+    def temps_a(self, d: float) -> float:
+        """Secondes ecoulees depuis le depart du tournage quand le cycliste filme etait a la distance d."""
+        i, f = self._interpoler(d)
+        return self.temps[i] + (self.temps[i + 1] - self.temps[i]) * f
+
+    def instant_video(self, d: float) -> float:
+        """Instant de la video (s) qui montre l'endroit situe a la distance d."""
+        return self.temps_a(d) + self.decalage
+
+    def vitesse_filmee(self, d: float) -> float:
+        """Vitesse (m/s) du cycliste qui a filme, autour de la distance d."""
+        d0, d1 = max(0.0, d - 15), min(self.longueur, d + 15)
+        duree = self.temps_a(d1) - self.temps_a(d0)
+        return (d1 - d0) / duree if duree > 0 else 0.0
+
+    def premier_mouvement(self) -> float:
+        """Secondes depuis le debut du GPX au moment ou le cycliste filme se met a rouler."""
+        i = next((i for i, c in enumerate(self.cumul) if c > 5), 1)
+        return self.temps[max(i - 1, 0)]
 
     def troncons(self) -> list[tuple[float, float, int]]:
         """Decoupe le trajet en troncons (debut, fin, categorie) de difficulte homogene."""
@@ -145,28 +171,52 @@ def calculer_itineraire(etapes: list[tuple[float, float]], nom: str = "Itinérai
 def charger_gpx(chemin: str) -> Trajet:
     """Lit la trace (ou, a defaut, la route) d'un fichier GPX."""
     racine = ET.parse(chemin).getroot()
-    points = []
+    points, heures = [], []
     for balise in ("trkpt", "rtept"):
         for e in racine.iter():
             if e.tag.rsplit("}", 1)[-1] == balise:
                 alt = next((c.text for c in e if c.tag.rsplit("}", 1)[-1] == "ele"), None)
+                heure = next((c.text for c in e if c.tag.rsplit("}", 1)[-1] == "time"), None)
                 points.append((float(e.get("lat")), float(e.get("lon")), float(alt) if alt else 0.0))
+                heures.append(_secondes(heure))
         if points:
             break
     if len(points) < 2:
         raise RuntimeError("aucune trace dans ce fichier GPX")
+    if all(h is not None for h in heures) and heures[-1] > heures[0]:  # trace horodatee : video possible
+        temps = [h - heures[0] for h in heures]
+        for i in range(1, len(temps)):  # horaires parfois desordonnes de quelques secondes
+            temps[i] = max(temps[i], temps[i - 1])
+        return Trajet(Path(chemin).stem, points, temps=temps, depart=heures[0])
     return Trajet(Path(chemin).stem, points)
+
+
+def _secondes(heure: str | None) -> float | None:
+    """Convertit une date GPX (ISO 8601) en secondes Unix."""
+    try:
+        d = datetime.fromisoformat(heure.strip().replace("Z", "+00:00"))
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+    except (AttributeError, ValueError):
+        return None
 
 
 def charger_trajets() -> dict[str, Trajet]:
     if not _fichier().exists():
         return {}
     brut = json.loads(_fichier().read_text(encoding="utf-8"))
-    return {nom: Trajet(nom, [tuple(p) for p in pts]) for nom, pts in brut.items()}
+    trajets = {}
+    for nom, v in brut.items():
+        if isinstance(v, list):  # ancien format : seulement les points
+            v = {"points": v}
+        trajets[nom] = Trajet(nom, [tuple(p) for p in v["points"]], temps=v.get("temps"), depart=v.get("depart"),
+                              video=v.get("video"), decalage=v.get("decalage", 0.0))
+    return trajets
 
 
 def enregistrer_trajets(trajets: dict[str, Trajet]) -> None:
     S.DOSSIER.mkdir(exist_ok=True)
-    _fichier().write_text(json.dumps(
-        {nom: [[round(p[0], 6), round(p[1], 6), round(p[2], 1)] for p in t.points] for nom, t in trajets.items()}),
-        encoding="utf-8")
+    _fichier().write_text(json.dumps({nom: {
+        "points": [[round(p[0], 6), round(p[1], 6), round(p[2], 1)] for p in t.points],
+        "temps": [round(x, 1) for x in t.temps] if t.temps else None,
+        "depart": t.depart, "video": t.video, "decalage": t.decalage,
+    } for nom, t in trajets.items()}), encoding="utf-8")

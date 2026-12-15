@@ -102,6 +102,7 @@ class Application(OngletTrajet, tk.Tk):
 
         grille = ttk.Frame(page)
         grille.pack(fill="x", pady=10)
+        self.grille_tuiles = grille
         self.valeurs: dict[str, tk.StringVar] = {}
         for n, (cle, titre, unite) in enumerate(TUILES):
             carte = ttk.Frame(grille, style="Carte.TFrame", padding=(14, 8))
@@ -114,6 +115,7 @@ class Application(OngletTrajet, tk.Tk):
 
         commandes = ttk.Frame(page)
         commandes.pack(fill="x")
+        self.commandes_seance = commandes
         ttk.Label(commandes, text="Résistance").pack(side="left")
         self.b_moins = ttk.Button(commandes, text="−", width=4, command=lambda: self._changer_resistance(self.res_voulue - 1))
         self.b_moins.pack(side="left", padx=(8, 2))
@@ -134,6 +136,8 @@ class Application(OngletTrajet, tk.Tk):
 
         self.info_programme = tk.StringVar()
         ttk.Label(page, textvariable=self.info_programme, style="Discret.TLabel").pack(anchor="w", pady=(8, 0))
+        self.stats_video = tk.StringVar()  # chiffres en une ligne, quand la video remplace les tuiles
+        self.l_stats = ttk.Label(page, textvariable=self.stats_video, font=("Segoe UI Semibold", 16))
         zone = ttk.Frame(page)  # courbes a gauche, carte a droite pendant un trajet
         zone.pack(fill="both", expand=True, pady=(6, 0))
         zone.rowconfigure(0, weight=1)
@@ -141,10 +145,28 @@ class Application(OngletTrajet, tk.Tk):
         self.zone_seance = zone
         self.graphe = tk.Canvas(zone, bg=CARTE, highlightthickness=0)
         self.graphe.grid(row=0, column=0, sticky="nsew")
+        self.vue = (0.0, 1.0)  # portion de l'axe horizontal affichee (zoom)
+        self.vue_suivie = True  # la vue zoomee suit la position pendant la seance
+        self.position_graphe = 0.0
+        self.graphe_histo: tuple | None = None  # seance de l'historique affichee
+        self._x_glisse = 0
+        outils = ttk.Frame(self.graphe)
+        outils.place(relx=1.0, x=-6, y=3, anchor="ne")
+        for texte, action in (("+", lambda: self._zoomer(0.6)), ("−", lambda: self._zoomer(1 / 0.6)),
+                              ("⟲", self._vue_entiere)):
+            tk.Button(outils, text=texte, command=action, width=2, bd=0, bg="#2c3644", fg=TEXTE, cursor="hand2",
+                      activebackground="#3a4656", activeforeground=TEXTE, font=("Segoe UI", 9)).pack(side="left", padx=1)
+        self.graphe.bind("<MouseWheel>", self._molette_graphe)
+        self.graphe.bind("<ButtonPress-1>", lambda e: setattr(self, "_x_glisse", e.x))
+        self.graphe.bind("<B1-Motion>", self._glisser_graphe)
+        self.graphe.bind("<Double-Button-1>", lambda _e: self._vue_entiere())
         self.carte_seance = TkinterMapView(zone, corner_radius=0, width=200, height=200)
         self.carte_seance.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
         self.carte_seance.grid_remove()  # affichee seulement pendant un trajet
-        self.graphe.bind("<Configure>", lambda _e: self._dessiner())
+        self.cadre_video = tk.Frame(zone, bg="black")  # VLC dessine dedans pendant un trajet filme
+        self.bind("<F11>", lambda _e: self.attributes("-fullscreen", not self.attributes("-fullscreen")))
+        self.bind("<Escape>", lambda _e: self.attributes("-fullscreen", False))
+        self.graphe.bind("<Configure>", lambda _e: self._redessiner())
         self._maj_liste_programmes()
         self._maj_commandes()
 
@@ -282,9 +304,44 @@ class Application(OngletTrajet, tk.Tk):
                 self._afficher_trajet(trajet)
             self._demarrer_trajet()
             return
+        self._nouvelle_vue()
         self.seance = S.Seance(programme=self._programme_choisi())
         self.en_pause = False
         self._maj_commandes()
+
+    def _disposer_seance(self, mode: str) -> None:
+        """Agence le bas de l'onglet Seance : "simple" (courbes), "carte" (courbes + carte) ou
+        "video" (grande video a gauche, carte et courbes a droite, chiffres sur une ligne)."""
+        z = self.zone_seance
+        for w in (self.graphe, self.carte_seance, self.cadre_video):
+            w.grid_forget()
+        for i in (0, 1):
+            z.rowconfigure(i, weight=0, uniform="")
+            z.columnconfigure(i, weight=0, uniform="")
+        if mode == "video":
+            z.columnconfigure(0, weight=5, uniform="zone")
+            z.columnconfigure(1, weight=2, uniform="zone")
+            z.rowconfigure(0, weight=1, uniform="rangs")
+            z.rowconfigure(1, weight=1, uniform="rangs")
+            self.cadre_video.grid(row=0, column=0, rowspan=2, sticky="nsew")
+            self.carte_seance.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+            self.graphe.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(8, 0))
+            self.grille_tuiles.pack_forget()
+            self.l_stats.pack(anchor="w", pady=(8, 0), before=z)
+            return
+        z.rowconfigure(0, weight=1)
+        z.columnconfigure(0, weight=3, uniform="zone")
+        self.graphe.grid(row=0, column=0, sticky="nsew")
+        if mode == "carte":
+            z.columnconfigure(1, weight=2, uniform="zone")
+            self.carte_seance.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        self.l_stats.pack_forget()
+        if not self.grille_tuiles.winfo_manager():
+            self.grille_tuiles.pack(fill="x", pady=10, before=self.commandes_seance)
+
+    def _nouvelle_vue(self) -> None:
+        """Au depart d'une seance : graphique entier, sans seance d'historique."""
+        self.vue, self.vue_suivie, self.graphe_histo = (0.0, 1.0), True, None
 
     def _texte_pause(self, texte: str) -> None:
         self.b_pause.configure(text=texte)
@@ -294,6 +351,8 @@ class Application(OngletTrajet, tk.Tk):
         """Dit a l'appareil si une seance tourne (le simulateur ne « pedale » qu'en seance)."""
         if self.appareil:
             self.appareil.en_seance = self.seance is not None and not self.en_pause
+        if getattr(self, "lecteur", None) and (self.seance is None or self.en_pause or not self.appareil):
+            self.lecteur.pause()
 
     def _pause(self) -> None:
         self.en_pause = not self.en_pause
@@ -366,12 +425,53 @@ class Application(OngletTrajet, tk.Tk):
         self.valeurs["distance"].set(f"{s.distance / 1000:.2f}" if s else "--")
         self.valeurs["calories"].set(f"{s.calories:.0f}" if s else "--")
 
+    # ------------------------------------------------- zoom du graphique
+    def _redessiner(self) -> None:
+        """Redessine ce que le graphique montrait : la seance en cours, ou une seance de l'historique."""
+        if self.seance or not self.graphe_histo:
+            self._dessiner()
+        else:
+            self._dessiner(*self.graphe_histo)
+
+    def _zoomer(self, facteur: float, pivot: float | None = None) -> None:
+        """facteur < 1 rapproche, > 1 eloigne ; pivot = point (0 a 1 sur l'axe entier) qui reste en place."""
+        v0, v1 = self.vue
+        largeur = v1 - v0
+        if pivot is None:  # boutons : autour de la position actuelle en seance, sinon du centre
+            pivot = self.position_graphe if self.seance and v0 <= self.position_graphe <= v1 else (v0 + v1) / 2
+        nouvelle = max(0.02, min(1.0, largeur * facteur))
+        v0 = max(0.0, min(1.0 - nouvelle, pivot - (pivot - v0) / largeur * nouvelle))
+        self.vue = (v0, v0 + nouvelle)
+        self.vue_suivie = True
+        self._redessiner()
+
+    def _vue_entiere(self) -> None:
+        self.vue, self.vue_suivie = (0.0, 1.0), True
+        self._redessiner()
+
+    def _molette_graphe(self, e) -> None:
+        g, d = 12, self.graphe.winfo_width() - 12
+        v0, v1 = self.vue
+        self._zoomer(0.8 if e.delta > 0 else 1.25, v0 + (v1 - v0) * min(1.0, max(0.0, (e.x - g) / max(d - g, 1))))
+
+    def _glisser_graphe(self, e) -> None:
+        """Deplace la vue zoomee en faisant glisser la souris."""
+        v0, v1 = self.vue
+        largeur = v1 - v0
+        v0 = max(0.0, min(1.0 - largeur, v0 - (e.x - self._x_glisse) / max(self.graphe.winfo_width() - 24, 1) * largeur))
+        self._x_glisse = e.x
+        if (v0, v0 + largeur) != self.vue:
+            self.vue, self.vue_suivie = (v0, v0 + largeur), False  # l'utilisateur a choisi sa vue : on ne suit plus
+            self._redessiner()
+
     def _dessiner(self, points: list[tuple] | None = None, programme: S.Programme | None = None) -> None:
         """Trace puissance, cadence, cardio et resistance de la seance (ou d'une seance de l'historique)."""
         c = self.graphe
         c.delete("all")
         if points is None and self.seance:
             points, programme = self.seance.points, self.seance.programme
+        elif points is not None:
+            self.graphe_histo = (points, programme)
         larg, haut = c.winfo_width(), c.winfo_height()
         if not points or larg < 50:
             c.create_text(larg / 2, haut / 2, fill=DISCRET, text="Le graphique de la séance s'affichera ici")
@@ -384,44 +484,72 @@ class Application(OngletTrajet, tk.Tk):
         total = trajet.longueur if trajet else max(programme.duree if programme else 0, points[-1][0], 60)
         res_max = max([self.appareil.res_max if self.appareil else 16] + [p[5] or 0 for p in points])
 
+        v0, v1 = self.vue
+        if en_direct:  # vue zoomee : elle suit la position tant qu'on ne l'a pas deplacee a la main
+            self.position_graphe = min(1.0, (self.seance.distance if trajet else points[-1][0]) / total)
+            largeur = v1 - v0
+            if self.vue_suivie and largeur < 1 and not v0 <= self.position_graphe <= v1 - 0.1 * largeur:
+                v0 = max(0.0, min(1.0 - largeur, self.position_graphe - 0.6 * largeur))
+                v1 = v0 + largeur
+                self.vue = (v0, v1)
+        debut_vu, fin_vu = v0 * total, v1 * total
+
         def x(t: float) -> float:
-            return g + (d - g) * min(t, total) / total
+            return g + (d - g) * (min(t, total) / total - v0) / (v1 - v0)
 
         if trajet:
-            self._fond_profil(c, trajet, x, h, b)
+            self._fond_profil(c, trajet, x, h, b, debut_vu, fin_vu)
         if programme:  # profil prevu, en fond
             t = 0
             for duree, res in programme.etapes:
                 y = b - (b - h) * res / res_max
-                c.create_rectangle(x(t), y, x(t + duree), b, fill="#262e3a", outline="")
+                if t < fin_vu and t + duree > debut_vu:
+                    c.create_rectangle(x(max(t, debut_vu)), y, x(min(t + duree, fin_vu)), b, fill="#262e3a", outline="")
                 t += duree
-        pas = max(1, len(points) // max(1, int(d - g)))
+        marge = (fin_vu - debut_vu) * 0.02
+        visibles = [p for p in points if debut_vu - marge <= p[col_x] <= fin_vu + marge]
+        pas = max(1, len(visibles) // max(1, int(d - g)))
+        etroit = d - g < 520  # graphique reduit (a cote de la video) : legende en colonne, pas de plage affichee
         series = (("resistance", 5, res_max), ("fc", 4, 200), ("cadence", 2, 140),
                   ("puissance", 3, max(100, max(p[3] or 0 for p in points) * 1.15)))
         for n, (nom, colonne, maxi) in enumerate(series):
             coords = []
-            for p in points[::pas]:
+            for p in visibles[::pas]:
                 if p[colonne] is not None:
                     coords += [x(p[col_x]), b - (b - h) * min(p[colonne], maxi) / maxi]
             if len(coords) >= 4:
                 c.create_line(*coords, fill=COULEURS[nom], width=2 if nom != "resistance" else 1)
-            c.create_text(g + 4 + n * 100, 12, anchor="w", fill=COULEURS[nom], text="— " + nom, font=("Segoe UI", 9))
-        c.create_text(d, 12, anchor="e", fill=DISCRET, font=("Segoe UI", 9),
-                      text=f"{total / 1000:.1f} km" if trajet else hms(total))
-        if en_direct and not trajet:  # repere « vous etes ici » (sur un trajet, _fond_profil le dessine)
+            c.create_text(g + 4 + n * (100 if etroit is False else 0), 12 + (0 if etroit is False else n * 14), anchor="w",
+                          fill=COULEURS[nom], text="— " + nom, font=("Segoe UI", 9))
+
+        def unite(v: float) -> str:
+            return f"{v / 1000:.1f} km" if trajet else hms(v)
+
+        if not etroit or (v0, v1) != (0.0, 1.0):
+            c.create_text(d - 96, 12, anchor="e", fill=DISCRET, font=("Segoe UI", 9),
+                          text=unite(total) if (v0, v1) == (0.0, 1.0) else f"{unite(debut_vu)} → {unite(fin_vu)}")
+        if (v0, v1) != (0.0, 1.0):  # reglette : ou se trouve la vue dans l'ensemble
+            c.create_line(g, haut - 4, d, haut - 4, fill="#2a323f", width=3)
+            c.create_line(g + (d - g) * v0, haut - 4, g + (d - g) * v1, haut - 4, fill=DISCRET, width=3)
+        if en_direct and not trajet and v0 <= self.position_graphe <= v1:
+            # repere « vous etes ici » (sur un trajet, _fond_profil le dessine)
             c.create_line(x(points[-1][0]), h, x(points[-1][0]), b, fill=TEXTE, dash=(3, 3))
 
-    def _fond_profil(self, c: tk.Canvas, t, x, h: float, b: float) -> None:
+    def _fond_profil(self, c: tk.Canvas, t, x, h: float, b: float, debut_vu: float, fin_vu: float) -> None:
         """Fond du graphique pendant un trajet : profil d'altitude, partie parcourue coloree, position."""
         fait = min(self.seance.distance, t.longueur)
-        pts = t.profil(300)
-        mini = min(a for _, a in pts)
-        etendue = max(max(a for _, a in pts) - mini, 20)
+        ensemble = t.profil(300)  # echelle verticale : toujours celle du trajet entier
+        mini = min(a for _, a in ensemble)
+        etendue = max(max(a for _, a in ensemble) - mini, 20)
+        pts = [(dist, t.altitude_a(dist)) for dist in (debut_vu + (fin_vu - debut_vu) * k / 299 for k in range(300))]
 
         def y(alt: float) -> float:
             return b - (b - h) * 0.85 * (alt - mini) / etendue - 4
 
         def tranche(debut: float, fin: float, couleur: str) -> None:
+            debut, fin = max(debut, debut_vu), min(fin, fin_vu)
+            if fin <= debut:
+                return
             partie = [(debut, t.altitude_a(debut)), *[p for p in pts if debut < p[0] < fin], (fin, t.altitude_a(fin))]
             c.create_polygon(x(debut), b, *[v for dist, alt in partie for v in (x(dist), y(alt))], x(fin), b,
                              fill=couleur, outline="")
@@ -431,12 +559,14 @@ class Application(OngletTrajet, tk.Tk):
             if debut >= fait:
                 break
             tranche(debut, min(fin, fait), self._assombrir(T.CATEGORIES[cat][1]))
+        if not debut_vu <= fait <= fin_vu:
+            return
         xf, yf = x(fait), y(t.altitude_a(fait))
+        a_gauche = xf < (x(debut_vu) + x(fin_vu)) / 2
         c.create_line(xf, h, xf, b, fill=TEXTE, width=2)
         c.create_oval(xf - 6, yf - 6, xf + 6, yf + 6, fill="#27a85d", outline=TEXTE, width=2)
-        c.create_text(xf + 10 if xf < (x(0) + x(t.longueur)) / 2 else xf - 10, h + 8, fill=TEXTE, font=("Segoe UI", 9),
-                      anchor="w" if xf < (x(0) + x(t.longueur)) / 2 else "e",
-                      text=f"km {fait / 1000:.2f} · {t.altitude_a(fait):.0f} m")
+        c.create_text(xf + 10 if a_gauche else xf - 10, h + 8, fill=TEXTE, font=("Segoe UI", 9),
+                      anchor="w" if a_gauche else "e", text=f"km {fait / 1000:.2f} · {t.altitude_a(fait):.0f} m")
 
     @staticmethod
     def _assombrir(couleur: str, part: float = 0.45) -> str:
@@ -608,6 +738,7 @@ class Application(OngletTrajet, tk.Tk):
             return
         self._onglets.select(0)
         self.update_idletasks()
+        self.vue, self.vue_suivie = (0.0, 1.0), True
         self._dessiner(points=S.points_seance(ident))
 
     def _exporter(self) -> None:
