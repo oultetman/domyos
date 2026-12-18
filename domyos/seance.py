@@ -38,7 +38,7 @@ class Programme:
 PAR_DEFAUT = [
     Programme("Échauffement doux 15 min", [(300, 2), (300, 4), (300, 3)]),
     Programme("Fractionné 30/30 (20 min)", [(300, 3)] + [(30, 10), (30, 3)] * 10 + [(300, 2)]),
-    Programme("Pyramide 30 min", [(300, 3), (240, 5), (240, 7), (240, 9), (240, 11), (240, 9), (240, 7), (60, 5), (300, 2)]),
+    Programme("Pyramide 35 min", [(300, 3), (240, 5), (240, 7), (240, 9), (240, 11), (240, 9), (240, 7), (60, 5), (300, 2)]),
     Programme("Endurance 45 min", [(300, 3), (2100, 6), (300, 3)]),
 ]
 

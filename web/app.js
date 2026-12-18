@@ -13,7 +13,7 @@ const FONDS = {
 const PROGRAMMES_DEFAUT = [
   {nom: "Échauffement doux 15 min", etapes: [[300, 2], [300, 4], [300, 3]]},
   {nom: "Fractionné 30/30 (20 min)", etapes: [[300, 3], ...Array(10).fill([[30, 10], [30, 3]]).flat(), [300, 2]]},
-  {nom: "Pyramide 30 min", etapes: [[300, 3], [240, 5], [240, 7], [240, 9], [240, 11], [240, 9], [240, 7], [60, 5], [300, 2]]},
+  {nom: "Pyramide 35 min", etapes: [[300, 3], [240, 5], [240, 7], [240, 9], [240, 11], [240, 9], [240, 7], [60, 5], [300, 2]]},
   {nom: "Endurance 45 min", etapes: [[300, 3], [2100, 6], [300, 3]]},
 ];
 
