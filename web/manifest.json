@@ -1,0 +1,10 @@
+{
+  "name": "Domyos Trainer",
+  "short_name": "Domyos",
+  "start_url": ".",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#14181f",
+  "theme_color": "#14181f",
+  "icons": [{"src": "icone.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+}
