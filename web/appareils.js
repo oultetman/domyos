@@ -195,13 +195,43 @@ class VeloFtms {
     this.note = "";  // precision affichee apres « Connecte a ... »
   }
 
+  // Le dernier velo utilise, s'il est a portee : evite de repasser par la liste de Chrome.
+  async _dernierVelo(surEtat) {
+    const id = localStorage.getItem("dernierVelo");
+    if (!id || !navigator.bluetooth.getDevices || VeloFtms.sansMemoire) return null;
+    VeloFtms.sansMemoire = true;  // en cas d'echec, l'appui suivant ouvrira la liste
+    try {
+      const connu = (await navigator.bluetooth.getDevices()).find(a => a.id === id);
+      if (!connu) return null;
+      surEtat(`Reconnexion à ${connu.name || "votre vélo"}…`);
+      await Promise.race([connu.gatt.connect(),
+                          new Promise((_, non) => setTimeout(() => non(new Error("hors de portée")), 4000))]);
+      VeloFtms.sansMemoire = false;
+      return connu;
+    } catch (e) {
+      try { (await navigator.bluetooth.getDevices()).find(a => a.id === id)?.gatt.disconnect(); } catch (err) { /* rien a annuler */ }
+      return null;
+    }
+  }
+
   async connecter(surMesure, surPerte, surEtat) {
     if (!navigator.bluetooth)
       throw new Error("ce navigateur ne gère pas le Bluetooth : utilisez Chrome sur Android, en HTTPS");
-    this._appareil = await navigator.bluetooth.requestDevice({
-      filters: [{services: [FTMS]}, {namePrefix: "Domyos"}, {namePrefix: "DOMYOS"}],
-      optionalServices: [FTMS, DOMYOS],
-    });
+    this._appareil = await this._dernierVelo(surEtat);
+    if (!this._appareil) {
+      try {
+        this._appareil = await navigator.bluetooth.requestDevice({
+          filters: [{services: [FTMS]}, {namePrefix: "Domyos"}, {namePrefix: "DOMYOS"}],
+          optionalServices: [FTMS, DOMYOS],
+        });
+      } catch (e) {
+        // apres une reconnexion manquee, Chrome peut refuser d'ouvrir la liste sans nouvel appui
+        if (e.name === "SecurityError") throw new Error("vélo mémorisé introuvable : touchez de nouveau « Connecter » pour le choisir");
+        throw e;
+      }
+    }
+    try { localStorage.setItem("dernierVelo", this._appareil.id); } catch (e) { /* memoire indisponible */ }
+    VeloFtms.sansMemoire = false;
     this.nom = this._appareil.name || "Home trainer";
     this._voulu = true;
     this._appareil.addEventListener("gattserverdisconnected", () => {
