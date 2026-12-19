@@ -97,6 +97,7 @@ function recuMesure(m) {
     // la vitesse de la console monte avec la resistance : on la recalcule d'apres la puissance et la pente
     m = {...m, vitesse: m.cadence > 0 ? vitesseSurRoute(m.puissance, penteCourante()) : 0};
   }
+  surveillerConsole(m.resistance);
   Object.assign(etat, m);
   if (appareil?.afficher) appareil.afficher({vitesse: etat.vitesse, calories: seance ? seance.calories : 0,
                                              secondes: seance ? seance.duree : 0});
@@ -108,12 +109,49 @@ function changerResistance(niveau) {
   if (!appareil) return;
   niveau = Math.max(appareil.resMin, Math.min(appareil.resMax, Math.round(niveau)));
   resVoulue = niveau;
+  dernierReglage = Date.now();
+  synchro = false;
   $("#curseur").value = niveau;
   if (etat.resistance == null) etat.resistance = niveau;
   appareil.reglerResistance(niveau).catch(e => message(`Résistance : ${e.message}`));
 }
-$("#b-moins").onclick = () => changerResistance(resVoulue - 1);
-$("#b-plus").onclick = () => changerResistance(resVoulue + 1);
+$("#b-moins").onclick = () => surTrajet() ? changerRapport(-1) : changerResistance(resVoulue - 1);
+$("#b-plus").onclick = () => surTrajet() ? changerRapport(+1) : changerResistance(resVoulue + 1);
+
+// ------------------------------------------------- vitesses virtuelles (sur un trajet)
+// Comme un derailleur : un petit rapport allege la resistance (on monte moins vite), un grand la durcit.
+const RAPPORTS = 7, RAPPORT_NEUTRE = 4, PAS_RAPPORT = 1.15;
+let rapport = RAPPORT_NEUTRE, dernierReglage = 0, synchro = false;
+const surTrajet = () => !!seance?.trajet;
+
+function resistancePourPente(pente) {  // resistance cible, avant arrondi et bornes
+  const base = +$("#res-plat").value + pente * +$("#res-pct").value;
+  return 1 + (Math.max(1, base) - 1) * PAS_RAPPORT ** (rapport - RAPPORT_NEUTRE);
+}
+
+function changerRapport(sens) {
+  const nouveau = Math.max(1, Math.min(RAPPORTS, rapport + sens));
+  if (nouveau === rapport || !surTrajet()) return;
+  rapport = nouveau;
+  changerResistance(resistancePourPente(penteCourante()));
+  majRapport();
+}
+
+function majRapport() {
+  $("#titre-res").textContent = surTrajet() ? `Vitesse ${rapport}/${RAPPORTS}` : "Résistance";
+  $("#curseur").disabled = surTrajet() || !appareil?.regle;
+}
+
+// Boutons + / − de la console : le velo change alors lui-meme de resistance, sans que l'appli l'ait demande.
+// Sur un trajet, on le prend pour un changement de vitesse.
+function surveillerConsole(lue) {
+  if (lue == null || !surTrajet() || enPause) return;
+  if (lue === resVoulue) { synchro = true; return; }
+  if (!synchro || Date.now() - dernierReglage < 1500) return;  // notre propre reglage n'est pas encore applique
+  changerRapport(lue > resVoulue ? +1 : -1);
+  if (!synchro) return;
+  changerResistance(resVoulue);  // deja au premier ou au dernier rapport : on remet la resistance du trajet
+}
 $("#curseur").onchange = e => changerResistance(+e.target.value);
 
 // ----------------------------------------------------------------- seance
@@ -145,6 +183,7 @@ async function demarrer({programme = null, trajet: t = null}) {
   if (!appareil || seance) return;
   seance = {debut: new Date().toISOString(), duree: 0, distance: 0, calories: 0, points: [], programme, trajet: t};
   enPause = false;
+  rapport = RAPPORT_NEUTRE;
   try { verrou = await navigator.wakeLock?.request("screen"); } catch (e) { /* ecran non verrouillable */ }
   allerPage("seance");
   $("#tuiles").classList.toggle("compact", !!t);
@@ -230,11 +269,11 @@ function tic() {  // horloge de la seance : une fois par seconde
     const t = s.trajet;
     if (s.distance >= t.longueur) return terminer("Arrivée, bravo ! ");
     const pente = t.penteA(s.distance);
-    const cible = Math.max(appareil.resMin, Math.min(appareil.resMax, +$("#res-plat").value + pente * +$("#res-pct").value));
+    const cible = Math.max(appareil.resMin, Math.min(appareil.resMax, resistancePourPente(pente)));
     if (isFinite(cible) && Math.abs(cible - resVoulue) >= ECART_MIN) changerResistance(cible);
     suivreSurCartes(t, s.distance);
     $("#info-seance").textContent = `${t.nom} — km ${(s.distance / 1000).toFixed(2)} / ${(t.longueur / 1000).toFixed(1)}, ` +
-      `pente ${pente >= 0 ? "+" : ""}${pente.toFixed(1)} %, altitude ${t.altitudeA(s.distance).toFixed(0)} m`;
+      `pente ${pente >= 0 ? "+" : ""}${pente.toFixed(1)} %, vitesse ${rapport}/${RAPPORTS}, altitude ${t.altitudeA(s.distance).toFixed(0)} m`;
     dessinerProfil();
   }
   majTuiles();
@@ -254,6 +293,7 @@ function majCommandes() {
   $("#b-rouler").disabled = !connecte || !!seance || !trajet;
   $("#b-pause").disabled = $("#b-stop").disabled = !seance;
   $("#choix-activite").disabled = !!seance;
+  majRapport();
 }
 
 function majTuiles() {
