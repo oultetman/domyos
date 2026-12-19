@@ -19,6 +19,19 @@ const INIT_DOMYOS = [
 const hexa = o => Array.from(o, x => x.toString(16).padStart(2, "0")).join(" ");
 const SONDE_DOMYOS = [0xf0, 0xac, 0x9c];
 
+// Trame d'affichage : l'appli renvoie a la console la duree et les valeurs a afficher.
+function affichageDomyos(secondes, m) {
+  const t = [0xf0, 0xcb, 0x03, 0, 0, 0xff, 0x01, 0, 0, 0x02, 0x01, 0, 0, 0, 0x01, 0, 0, 0x01, 0x01, 0, 0, 0x01, ...FF(4)];
+  const v = m.vitesse || 0, cote = Math.round(v * (v < 10 ? 100 : 10));
+  t[3] = Math.floor(secondes / 60) & 0xff;
+  t[4] = Math.floor(secondes % 60);
+  t[7] = cote >> 8; t[8] = cote & 0xff; t[9] = v < 10 ? 0x02 : 0x01;
+  t[12] = m.fc || 0;
+  t[16] = Math.min(255, Math.round(m.cadence || 0));
+  t.push(t.reduce((s, x) => s + x, 0) & 0xff);
+  return t;
+}
+
 function decoderDomyos(t) {  // trame d'etat de 26 octets -> mesure, ou null si elle est incoherente
   if (t.length !== 26 || t[0] !== 0xf0) return null;
   const vitesse = ((t[6] << 8) | t[7]) / 10, cadence = t[9], resistance = Math.max(1, t[14]);
@@ -33,13 +46,14 @@ function decoderDomyos(t) {  // trame d'etat de 26 octets -> mesure, ou null si 
 class ProtocoleDomyos {
   constructor() {
     this.longueurs = {}; this.etats = 0; this._file = Promise.resolve(); this._attente = 0;
-    this.journal = [];  // dernieres trames recues, pour le diagnostic
+    this.journal = []; this.varies = 0;  // dernieres trames recues, pour le diagnostic
     this.derniere = null;
   }
 
   diagnostic() {
     return [
-      `Protocole Domyos — états décodés : ${this.etats}`,
+      `Protocole Domyos — états décodés : ${this.etats}, dont différents : ${this.varies}`,
+      "Dernière résistance demandée : " + (this.demandee ?? "aucune"),
       "Trames reçues : " + (Object.entries(this.longueurs).map(([l, n]) => `${n}×${l} octets`).join(", ") || "aucune"),
       "Dernier état décodé : " + (this.derniere ? JSON.stringify(this.derniere) : "aucun"),
       "Dernières trames différentes :", ...this.journal,
@@ -57,8 +71,13 @@ class ProtocoleDomyos {
     await notif.startNotifications();
     for (const trame of INIT_DOMYOS) await this._envoyer(trame, true);
     this._pret = true;
+    const debut = Date.now();
+    let tour = 0;
     this._minuterie = setInterval(() => {  // le velo n'envoie son etat que si on l'interroge
-      if (this._attente === 0) this._envoyer(SONDE_DOMYOS, true).catch(() => {});
+      if (this._attente !== 0) return;
+      const affichage = ++tour % 4 === 0;  // un tour sur quatre : mise a jour de l'afficheur de la console
+      this._envoyer(affichage ? affichageDomyos((Date.now() - debut) / 1000, this.derniere || {}) : SONDE_DOMYOS, true)
+        .catch(() => {});
     }, 300);
     setTimeout(() => {  // aide au diagnostic si le modele repond autrement que prevu
       if (this._pret && !this.etats)
@@ -79,7 +98,11 @@ class ProtocoleDomyos {
     const trame = o.length === 26 ? Array.from(o) : o.length === 6 && this._debut ? [...this._debut, ...o] : null;
     this._debut = null;
     const m = trame && this._pret && decoderDomyos(trame);
-    if (m) { this.etats++; this.derniere = m; surMesure(m); }
+    if (m) {
+      const ligneEtat = hexa(trame);
+      if (ligneEtat !== this._ligneEtat) { this.varies = (this.varies || 0) + 1; this._ligneEtat = ligneEtat; }
+      this.etats++; this.derniere = m; surMesure(m);
+    }
   }
 
   _envoyer(octets, attendre) {  // les ecritures sont mises en file, par morceaux de 20 octets au plus
@@ -103,6 +126,7 @@ class ProtocoleDomyos {
   reglerResistance(niveau) {
     const t = [0xf0, 0xad, ...FF(15), 0x00, 0x01, ...FF(3)];
     t[10] = Math.max(1, Math.min(15, Math.round(niveau)));
+    this.demandee = t[10];
     t.push(t.reduce((s, x) => s + x, 0) & 0xff);
     return this._envoyer(t, false);
   }

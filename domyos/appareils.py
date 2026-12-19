@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 import random
 import struct
 from dataclasses import dataclass
@@ -222,6 +223,18 @@ INIT_DOMYOS = [bytes(t) for t in (
 SONDE_DOMYOS = bytes([0xF0, 0xAC, 0x9C])
 
 
+def affichage_domyos(secondes: float, m: Optional[Mesure]) -> bytes:
+    """Trame d'affichage : l'appli renvoie a la console la duree et les valeurs a afficher."""
+    t = [0xF0, 0xCB, 0x03, 0, 0, 0xFF, 0x01, 0, 0, 0x02, 0x01, 0, 0, 0, 0x01, 0, 0, 0x01, 0x01, 0, 0, 0x01] + _FF * 4
+    v = (m.vitesse if m else 0) or 0
+    cote = round(v * (100 if v < 10 else 10))
+    t[3], t[4] = int(secondes // 60) & 0xFF, int(secondes % 60)
+    t[7], t[8], t[9] = cote >> 8, cote & 0xFF, 0x02 if v < 10 else 0x01
+    t[12] = (m.fc if m else 0) or 0
+    t[16] = min(255, round((m.cadence if m else 0) or 0))
+    return bytes(t + [sum(t) & 0xFF])
+
+
 def decoder_domyos(t: bytes) -> Optional[Mesure]:
     """Trame d'etat de 26 octets de l'ancien protocole Domyos ; None si elle est incoherente."""
     if len(t) != 26 or t[0] != 0xF0:
@@ -246,6 +259,7 @@ class VeloDomyos(Appareil):
         self._voulu = True
         self._pret = False
         self._debut: Optional[bytes] = None
+        self._derniere: Optional[Mesure] = None
         self._tache: Optional[asyncio.Task] = None
 
     def _perdu(self, _client) -> None:
@@ -281,8 +295,11 @@ class VeloDomyos(Appareil):
 
     async def _sonder(self) -> None:
         """Le velo n'envoie son etat que si on l'interroge, environ trois fois par seconde."""
+        debut, tour = time.monotonic(), 0
         while self._client.is_connected:
-            await self._envoyer(SONDE_DOMYOS, True)
+            tour += 1  # un tour sur quatre : mise a jour de l'afficheur de la console
+            await self._envoyer(affichage_domyos(time.monotonic() - debut, self._derniere) if tour % 4 == 0
+                                else SONDE_DOMYOS, True)
             await asyncio.sleep(0.3)
 
     async def _envoyer(self, octets: bytes, attendre: bool) -> None:
@@ -306,6 +323,7 @@ class VeloDomyos(Appareil):
         self._debut = None
         mesure = decoder_domyos(trame) if trame and self._pret else None
         if mesure:
+            self._derniere = mesure
             self.sur_evenement("mesure", mesure)
 
 
