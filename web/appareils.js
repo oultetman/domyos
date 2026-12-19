@@ -13,7 +13,10 @@ const INIT_DOMYOS = [
   [0xf0, 0xad, ...FF(16), 0x01, ...FF(3), 0x8b],
   [0xf0, 0xcb, 0x02, 0x00, 0x08, ...FF(13), 0x01, 0x00, 0x00, 0x01, ...FF(4), 0xb6],
   [0xf0, 0xad, 0xff, 0xff, 0x00, 0x05, ...FF(7), 0x00, 0x00, ...FF(3), 0x01, ...FF(3), 0x94],
+  // « depart » : sans cette trame la console reste en attente et renvoie des valeurs a zero
+  [0xf0, 0xcb, ...FF(12), 0x01, 0x00, 0x14, 0x01, ...FF(8), 0xbd],
 ];
+const hexa = o => Array.from(o, x => x.toString(16).padStart(2, "0")).join(" ");
 const SONDE_DOMYOS = [0xf0, 0xac, 0x9c];
 
 function decoderDomyos(t) {  // trame d'etat de 26 octets -> mesure, ou null si elle est incoherente
@@ -28,7 +31,20 @@ function decoderDomyos(t) {  // trame d'etat de 26 octets -> mesure, ou null si 
 }
 
 class ProtocoleDomyos {
-  constructor() { this.longueurs = {}; this.etats = 0; this._file = Promise.resolve(); this._attente = 0; }
+  constructor() {
+    this.longueurs = {}; this.etats = 0; this._file = Promise.resolve(); this._attente = 0;
+    this.journal = [];  // dernieres trames recues, pour le diagnostic
+    this.derniere = null;
+  }
+
+  diagnostic() {
+    return [
+      `Protocole Domyos — états décodés : ${this.etats}`,
+      "Trames reçues : " + (Object.entries(this.longueurs).map(([l, n]) => `${n}×${l} octets`).join(", ") || "aucune"),
+      "Dernier état décodé : " + (this.derniere ? JSON.stringify(this.derniere) : "aucun"),
+      "Dernières trames différentes :", ...this.journal,
+    ].join("\n");
+  }
 
   async demarrer(serveur, surMesure, surEtat) {
     const service = await serveur.getPrimaryService(DOMYOS);
@@ -53,6 +69,8 @@ class ProtocoleDomyos {
 
   _recu(o, surMesure) {
     this.longueurs[o.length] = (this.longueurs[o.length] || 0) + 1;
+    const ligne = hexa(o);
+    if (!this.journal.includes(ligne)) { this.journal.push(ligne); if (this.journal.length > 12) this.journal.shift(); }
     if (o.length === 20) {  // debut d'une trame coupee en deux par le Bluetooth
       this._debut = o[0] === 0xf0 && o[1] === 0xbc ? Array.from(o) : null;
       return;
@@ -61,7 +79,7 @@ class ProtocoleDomyos {
     const trame = o.length === 26 ? Array.from(o) : o.length === 6 && this._debut ? [...this._debut, ...o] : null;
     this._debut = null;
     const m = trame && this._pret && decoderDomyos(trame);
-    if (m) { this.etats++; surMesure(m); }
+    if (m) { this.etats++; this.derniere = m; surMesure(m); }
   }
 
   _envoyer(octets, attendre) {  // les ecritures sont mises en file, par morceaux de 20 octets au plus
@@ -196,6 +214,10 @@ class VeloFtms {
     this._voulu = false;
     this._domyos?.arreter();
     if (this._appareil && this._appareil.gatt.connected) this._appareil.gatt.disconnect();
+  }
+
+  diagnostic() {
+    return this._domyos ? this._domyos.diagnostic() : "Protocole standard FTMS — rien à signaler ici.";
   }
 
   async reglerResistance(niveau) {

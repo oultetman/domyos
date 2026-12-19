@@ -624,6 +624,15 @@ ${pts}
   setTimeout(() => URL.revokeObjectURL(lien.href), 5000);
 }
 
+// ------------------------------------------------------------- diagnostic
+setInterval(() => {
+  if ($("#diagnostic").open && appareil?.diagnostic) $("#texte-diag").textContent = appareil.diagnostic();
+}, 1000);
+$("#b-copier-diag").onclick = async () => {
+  try { await navigator.clipboard.writeText($("#texte-diag").textContent); message("Diagnostic copié"); }
+  catch (e) { message("Copie impossible : sélectionnez le texte à la main"); }
+};
+
 // ------------------------------------------------------------- navigation
 function allerPage(nom) {
   document.querySelectorAll(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + nom));
