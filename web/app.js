@@ -71,7 +71,7 @@ $("#b-connexion").onclick = async () => {
     await nouveau.connecter(recuMesure, () => deconnecte("Connexion perdue — reconnectez l'appareil pour reprendre", true), message);
     appareil = nouveau;
     $("#b-connexion").textContent = "Déconnecter";
-    message(`Connecté à ${appareil.nom}` + (appareil.regle ? "" : " (résistance manuelle)"));
+    message(`Connecté à ${appareil.nom}` + (appareil.note || "") + (appareil.regle ? "" : " (résistance manuelle)"));
     $("#curseur").min = appareil.resMin;
     $("#curseur").max = appareil.resMax;
     resVoulue = appareil.resMin;

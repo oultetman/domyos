@@ -2,7 +2,95 @@
 "use strict";
 
 const FTMS = 0x1826, VELO = 0x2ad2, PLAGE_RES = 0x2ad6, CONTROLE = 0x2ad9;
-const DOMYOS = "49535343-fe7d-4ae5-8fa9-9fafd205e455";  // ancien protocole Domyos proprietaire (non gere)
+const DOMYOS = "49535343-fe7d-4ae5-8fa9-9fafd205e455";  // ancien protocole Domyos proprietaire
+const DOMYOS_ECRITURE = "49535343-8841-43f4-a8d4-ecbe34729bb3", DOMYOS_NOTIF = "49535343-1e4d-4bd9-ba61-23c647249616";
+const FF = n => Array(n).fill(0xff);
+// Trames d'initialisation (le dernier octet de chacune est la somme des precedents, modulo 256).
+// Protocole decrit d'apres le projet libre qdomyos-zwift.
+const INIT_DOMYOS = [
+  [0xf0, 0xc8, 0x01, 0xb9], [0xf0, 0xc9, 0xb9], [0xf0, 0xa3, 0x93], [0xf0, 0xa4, 0x94], [0xf0, 0xa5, 0x95],
+  [0xf0, 0xab, 0x9b], [0xf0, 0xc4, 0x03, 0xb7],
+  [0xf0, 0xad, ...FF(16), 0x01, ...FF(3), 0x8b],
+  [0xf0, 0xcb, 0x02, 0x00, 0x08, ...FF(13), 0x01, 0x00, 0x00, 0x01, ...FF(4), 0xb6],
+  [0xf0, 0xad, 0xff, 0xff, 0x00, 0x05, ...FF(7), 0x00, 0x00, ...FF(3), 0x01, ...FF(3), 0x94],
+];
+const SONDE_DOMYOS = [0xf0, 0xac, 0x9c];
+
+function decoderDomyos(t) {  // trame d'etat de 26 octets -> mesure, ou null si elle est incoherente
+  if (t.length !== 26 || t[0] !== 0xf0) return null;
+  const vitesse = ((t[6] << 8) | t[7]) / 10, cadence = t[9], resistance = Math.max(1, t[14]);
+  if (vitesse > 150 || resistance > 40) return null;
+  // ces velos ne mesurent pas la puissance : estimation a partir de la cadence et de la resistance
+  const puissance = cadence > 0 ? (10.39 + 1.45 * (resistance - 1)) * Math.exp(0.028 * cadence) : 0;
+  const m = {vitesse, cadence, resistance, puissance};
+  if (t[18]) m.fc = t[18];
+  return m;
+}
+
+class ProtocoleDomyos {
+  constructor() { this.longueurs = {}; this.etats = 0; this._file = Promise.resolve(); this._attente = 0; }
+
+  async demarrer(serveur, surMesure, surEtat) {
+    const service = await serveur.getPrimaryService(DOMYOS);
+    this._ecriture = await service.getCharacteristic(DOMYOS_ECRITURE);
+    const notif = await service.getCharacteristic(DOMYOS_NOTIF);
+    notif.addEventListener("characteristicvaluechanged", e => {
+      const v = e.target.value;
+      this._recu(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), surMesure);
+    });
+    await notif.startNotifications();
+    for (const trame of INIT_DOMYOS) await this._envoyer(trame, true);
+    this._pret = true;
+    this._minuterie = setInterval(() => {  // le velo n'envoie son etat que si on l'interroge
+      if (this._attente === 0) this._envoyer(SONDE_DOMYOS, true).catch(() => {});
+    }, 300);
+    setTimeout(() => {  // aide au diagnostic si le modele repond autrement que prevu
+      if (this._pret && !this.etats)
+        surEtat("Connecté, mais aucune donnée reconnue (trames reçues : " +
+                (Object.entries(this.longueurs).map(([l, n]) => `${n}×${l} octets`).join(", ") || "aucune") + ")");
+    }, 6000);
+  }
+
+  _recu(o, surMesure) {
+    this.longueurs[o.length] = (this.longueurs[o.length] || 0) + 1;
+    if (o.length === 20) {  // debut d'une trame coupee en deux par le Bluetooth
+      this._debut = o[0] === 0xf0 && o[1] === 0xbc ? Array.from(o) : null;
+      return;
+    }
+    this._reponse?.();  // toute autre trame vaut reponse a la commande en cours
+    const trame = o.length === 26 ? Array.from(o) : o.length === 6 && this._debut ? [...this._debut, ...o] : null;
+    this._debut = null;
+    const m = trame && this._pret && decoderDomyos(trame);
+    if (m) { this.etats++; surMesure(m); }
+  }
+
+  _envoyer(octets, attendre) {  // les ecritures sont mises en file, par morceaux de 20 octets au plus
+    this._attente++;
+    const suite = async () => {
+      try {
+        for (let i = 0; i < octets.length; i += 20) {
+          const morceau = new Uint8Array(octets.slice(i, i + 20));
+          if (this._ecriture.properties.write) await this._ecriture.writeValueWithResponse(morceau);
+          else await this._ecriture.writeValueWithoutResponse(morceau);
+        }
+        if (attendre) await new Promise(ok => { this._reponse = ok; setTimeout(ok, 300); });
+      } finally {
+        this._reponse = null;
+        this._attente--;
+      }
+    };
+    return (this._file = this._file.then(suite, suite));
+  }
+
+  reglerResistance(niveau) {
+    const t = [0xf0, 0xad, ...FF(15), 0x00, 0x01, ...FF(3)];
+    t[10] = Math.max(1, Math.min(15, Math.round(niveau)));
+    t.push(t.reduce((s, x) => s + x, 0) & 0xff);
+    return this._envoyer(t, false);
+  }
+
+  arreter() { this._pret = false; clearInterval(this._minuterie); }
+}
 
 class Simulateur {
   constructor() {
@@ -42,7 +130,10 @@ function decoderVelo(v) {  // v : DataView de la caracteristique Indoor Bike Dat
 }
 
 class VeloFtms {
-  constructor() { this.nom = "Home trainer"; this.resMin = 1; this.resMax = 16; this.regle = true; this.enSeance = false; }
+  constructor() {
+    this.nom = "Home trainer"; this.resMin = 1; this.resMax = 16; this.regle = true; this.enSeance = false;
+    this.note = "";  // precision affichee apres « Connecte a ... »
+  }
 
   async connecter(surMesure, surPerte, surEtat) {
     if (!navigator.bluetooth)
@@ -53,15 +144,27 @@ class VeloFtms {
     });
     this.nom = this._appareil.name || "Home trainer";
     this._voulu = true;
-    this._appareil.addEventListener("gattserverdisconnected", () => { if (this._voulu) surPerte(); });
+    this._appareil.addEventListener("gattserverdisconnected", () => {
+      this._domyos?.arreter();
+      if (this._voulu) surPerte();
+    });
     const serveur = await this._appareil.gatt.connect();
     let service;
     try {
       service = await serveur.getPrimaryService(FTMS);
-    } catch (e) {
-      this._voulu = false;
-      this._appareil.gatt.disconnect();
-      throw new Error("cet appareil utilise l'ancien protocole Domyos propriétaire, pas encore pris en charge");
+    } catch (e) {  // pas de service FTMS : ancien protocole Domyos
+      this._domyos = new ProtocoleDomyos();
+      this.resMin = 1;
+      this.resMax = 15;
+      this.note = " (protocole Domyos, puissance estimée)";
+      try {
+        return await this._domyos.demarrer(serveur, surMesure, surEtat);
+      } catch (err) {
+        this._voulu = false;
+        this._domyos.arreter();
+        this._appareil.gatt.disconnect();
+        throw new Error(`protocole Domyos : ${err.message}`);
+      }
     }
     try {  // plage de resistance : min, max, pas (en dixiemes)
       const v = await (await service.getCharacteristic(PLAGE_RES)).readValue();
@@ -91,10 +194,12 @@ class VeloFtms {
 
   async deconnecter() {
     this._voulu = false;
+    this._domyos?.arreter();
     if (this._appareil && this._appareil.gatt.connected) this._appareil.gatt.disconnect();
   }
 
   async reglerResistance(niveau) {
+    if (this._domyos) return this._domyos.reglerResistance(niveau);
     if (!this._controle) return;
     const v = Math.round(niveau * 10);
     await this._ecrire([0x04, v & 0xff, (v >> 8) & 0xff]);

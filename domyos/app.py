@@ -8,7 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import seance as S
 from . import trajet as T
-from .appareils import Appareil, Mesure, Simulateur, Trouve, VeloFtms, scanner
+from .appareils import Appareil, Mesure, Simulateur, Trouve, VeloDomyos, VeloFtms, scanner
 from .ble import BoucleBle
 from tkintermapview import TkinterMapView
 from .onglet_trajet import OngletTrajet
@@ -190,12 +190,7 @@ class Application(OngletTrajet, tk.Tk):
             appareil = Simulateur(self._evenement)
         else:
             trouve = self.trouves[libelle]
-            if trouve.protocole != "ftms":
-                messagebox.showinfo("Protocole non géré",
-                                    "Cet appareil utilise l'ancien protocole Domyos propriétaire, "
-                                    "qui n'est pas encore pris en charge par l'application.")
-                return
-            appareil = VeloFtms(self._evenement, trouve)
+            appareil = (VeloFtms if trouve.protocole == "ftms" else VeloDomyos)(self._evenement, trouve)
         self.b_connexion.configure(state="disabled")
         self.message.set("Connexion…")
         futur = self.ble.soumettre(appareil.connecter())

@@ -6,6 +6,7 @@ Les mesures sont remises a l'interface par le rappel `sur_evenement(type, valeur
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import struct
 from dataclasses import dataclass
@@ -202,6 +203,108 @@ class VeloFtms(Appareil):
         # Reponse : 0x80, code de la demande, resultat (1 = succes)
         if len(donnees) >= 3 and donnees[0] == 0x80 and donnees[2] != 0x01:
             self.sur_evenement("etat", f"Commande 0x{donnees[1]:02X} refusée par l'appareil (code {donnees[2]})")
+
+
+UUID_DOMYOS_ECRITURE = "49535343-8841-43f4-a8d4-ecbe34729bb3"
+UUID_DOMYOS_NOTIF = "49535343-1e4d-4bd9-ba61-23c647249616"
+_FF = [0xFF]
+# Trames d'initialisation (le dernier octet de chacune est la somme des precedents, modulo 256).
+# Protocole decrit d'apres le projet libre qdomyos-zwift.
+INIT_DOMYOS = [bytes(t) for t in (
+    [0xF0, 0xC8, 0x01, 0xB9], [0xF0, 0xC9, 0xB9], [0xF0, 0xA3, 0x93], [0xF0, 0xA4, 0x94], [0xF0, 0xA5, 0x95],
+    [0xF0, 0xAB, 0x9B], [0xF0, 0xC4, 0x03, 0xB7],
+    [0xF0, 0xAD] + _FF * 16 + [0x01] + _FF * 3 + [0x8B],
+    [0xF0, 0xCB, 0x02, 0x00, 0x08] + _FF * 13 + [0x01, 0x00, 0x00, 0x01] + _FF * 4 + [0xB6],
+    [0xF0, 0xAD, 0xFF, 0xFF, 0x00, 0x05] + _FF * 7 + [0x00, 0x00] + _FF * 3 + [0x01] + _FF * 3 + [0x94],
+)]
+SONDE_DOMYOS = bytes([0xF0, 0xAC, 0x9C])
+
+
+def decoder_domyos(t: bytes) -> Optional[Mesure]:
+    """Trame d'etat de 26 octets de l'ancien protocole Domyos ; None si elle est incoherente."""
+    if len(t) != 26 or t[0] != 0xF0:
+        return None
+    vitesse, cadence, resistance = ((t[6] << 8) | t[7]) / 10, t[9], max(1, t[14])
+    if vitesse > 150 or resistance > 40:
+        return None
+    # ces velos ne mesurent pas la puissance : estimation a partir de la cadence et de la resistance
+    puissance = (10.39 + 1.45 * (resistance - 1)) * math.exp(0.028 * cadence) if cadence > 0 else 0.0
+    return Mesure(vitesse=vitesse, cadence=float(cadence), puissance=puissance, resistance=float(resistance),
+                  fc=t[18] or None)
+
+
+class VeloDomyos(Appareil):
+    """Velo Domyos a l'ancien protocole proprietaire (pas de service FTMS)."""
+    res_min, res_max = 1, 15
+
+    def __init__(self, sur_evenement, trouve: Trouve):
+        super().__init__(sur_evenement)
+        self.nom = (trouve.nom or trouve.adresse) + " (protocole Domyos, puissance estimée)"
+        self._client = BleakClient(trouve.adresse, disconnected_callback=self._perdu)
+        self._voulu = True
+        self._pret = False
+        self._debut: Optional[bytes] = None
+        self._tache: Optional[asyncio.Task] = None
+
+    def _perdu(self, _client) -> None:
+        if self._voulu:
+            self.sur_evenement("deconnecte", None)
+
+    async def connecter(self) -> None:
+        self._verrou = asyncio.Lock()
+        self._reponse = asyncio.Event()
+        await self._client.connect()
+        ecriture = self._client.services.get_characteristic(UUID_DOMYOS_ECRITURE)
+        if ecriture is None:
+            await self._client.disconnect()
+            raise RuntimeError("Cet appareil n'expose ni FTMS ni le protocole Domyos.")
+        self._avec_reponse = "write" in ecriture.properties
+        await self._client.start_notify(UUID_DOMYOS_NOTIF, self._recu)
+        for trame in INIT_DOMYOS:
+            await self._envoyer(trame, True)
+        self._pret = True
+        self._tache = asyncio.create_task(self._sonder())
+
+    async def deconnecter(self) -> None:
+        self._voulu = False
+        if self._tache:
+            self._tache.cancel()
+        if self._client.is_connected:
+            await self._client.disconnect()
+
+    async def regler_resistance(self, niveau: int) -> None:
+        t = [0xF0, 0xAD] + _FF * 15 + [0x00, 0x01] + _FF * 3
+        t[10] = max(1, min(15, int(round(niveau))))
+        await self._envoyer(bytes(t + [sum(t) & 0xFF]), False)
+
+    async def _sonder(self) -> None:
+        """Le velo n'envoie son etat que si on l'interroge, environ trois fois par seconde."""
+        while self._client.is_connected:
+            await self._envoyer(SONDE_DOMYOS, True)
+            await asyncio.sleep(0.3)
+
+    async def _envoyer(self, octets: bytes, attendre: bool) -> None:
+        async with self._verrou:  # une commande a la fois, par morceaux de 20 octets au plus
+            self._reponse.clear()
+            for i in range(0, len(octets), 20):
+                await self._client.write_gatt_char(UUID_DOMYOS_ECRITURE, octets[i:i + 20], response=self._avec_reponse)
+            if attendre:
+                try:
+                    await asyncio.wait_for(self._reponse.wait(), 0.3)
+                except asyncio.TimeoutError:
+                    pass
+
+    def _recu(self, _car, donnees: bytearray) -> None:
+        o = bytes(donnees)
+        if len(o) == 20:  # debut d'une trame coupee en deux par le Bluetooth
+            self._debut = o if o[:2] == b"\xf0\xbc" else None
+            return
+        self._reponse.set()  # toute autre trame vaut reponse a la commande en cours
+        trame = o if len(o) == 26 else self._debut + o if len(o) == 6 and self._debut else None
+        self._debut = None
+        mesure = decoder_domyos(trame) if trame and self._pret else None
+        if mesure:
+            self.sur_evenement("mesure", mesure)
 
 
 async def scanner(duree: float = 8.0) -> list[Trouve]:
