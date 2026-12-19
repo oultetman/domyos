@@ -27,6 +27,19 @@ def hms(secondes: float) -> str:
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60:02d}:{s % 60:02d}"
 
 
+def vitesse_sur_route(puissance: float, pente: float) -> float:
+    """Vitesse (km/h) d'un cycliste de 85 kg avec son velo, pour une puissance (W) et une pente (%) donnees."""
+    roulement, air = 85 * 9.81 * (pente / 100 + 0.005), 0.5 * 1.2 * 0.45
+    bas, haut = 0.0, 20.0  # m/s ; 72 km/h au plus
+    for _ in range(30):
+        v = (bas + haut) / 2
+        if roulement * v + air * v ** 3 < puissance:
+            bas = v
+        else:
+            haut = v
+    return bas * 3.6
+
+
 class Application(OngletTrajet, tk.Tk):
     def __init__(self):
         super().__init__()
@@ -248,6 +261,13 @@ class Application(OngletTrajet, tk.Tk):
         for cle, valeur in vars(m).items():
             if valeur is not None:
                 self.etat[cle] = valeur
+        s, a = self.seance, self.appareil
+        if a and a.vitesse_calculee and m.puissance is not None:
+            pente = s.trajet.pente_a(s.distance) if s and s.trajet and not self.en_pause else 0.0
+            self.etat["vitesse"] = vitesse_sur_route(m.puissance, pente) if m.cadence else 0.0
+        if a:
+            a.affiche = {"vitesse": self.etat.get("vitesse") or 0, "calories": s.calories if s else 0,
+                         "secondes": s.duree if s else 0}
         self._maj_tuiles()
 
     def _recu_etat(self, texte: str) -> None:

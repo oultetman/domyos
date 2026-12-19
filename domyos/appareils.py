@@ -53,9 +53,11 @@ class Appareil:
     res_min = 1
     res_max = 16
     regle_resistance = True
+    vitesse_calculee = False  # vrai si l'interface doit recalculer la vitesse d'apres la puissance et la pente
 
     def __init__(self, sur_evenement: Callable[[str, object], None]):
         self.sur_evenement = sur_evenement
+        self.affiche: Optional[dict] = None  # tenu a jour par l'interface : vitesse, calories, secondes a afficher
         self.en_seance = False  # tenu a jour par l'interface : une seance est en cours, hors pause
 
     async def connecter(self) -> None: ...
@@ -223,15 +225,17 @@ INIT_DOMYOS = [bytes(t) for t in (
 SONDE_DOMYOS = bytes([0xF0, 0xAC, 0x9C])
 
 
-def affichage_domyos(secondes: float, m: Optional[Mesure]) -> bytes:
+def affichage_domyos(secondes: float, m: Optional[Mesure], vitesse: Optional[float] = None, calories: float = 0) -> bytes:
     """Trame d'affichage : l'appli renvoie a la console la duree et les valeurs a afficher."""
     t = [0xF0, 0xCB, 0x03, 0, 0, 0xFF, 0x01, 0, 0, 0x02, 0x01, 0, 0, 0, 0x01, 0, 0, 0x01, 0x01, 0, 0, 0x01] + _FF * 4
-    v = (m.vitesse if m else 0) or 0
+    v = vitesse if vitesse is not None else (m.vitesse if m else 0) or 0
     cote = round(v * (100 if v < 10 else 10))
     t[3], t[4] = int(secondes // 60) & 0xFF, int(secondes % 60)
     t[7], t[8], t[9] = cote >> 8, cote & 0xFF, 0x02 if v < 10 else 0x01
     t[12] = (m.fc if m else 0) or 0
     t[16] = min(255, round((m.cadence if m else 0) or 0))
+    kcal = min(65535, round(calories))
+    t[19], t[20] = kcal >> 8, kcal & 0xFF
     return bytes(t + [sum(t) & 0xFF])
 
 
@@ -251,6 +255,7 @@ def decoder_domyos(t: bytes) -> Optional[Mesure]:
 class VeloDomyos(Appareil):
     """Velo Domyos a l'ancien protocole proprietaire (pas de service FTMS)."""
     res_min, res_max = 1, 15
+    vitesse_calculee = True  # la vitesse de la console monte avec la resistance : l'interface la recalcule
 
     def __init__(self, sur_evenement, trouve: Trouve):
         super().__init__(sur_evenement)
@@ -261,6 +266,7 @@ class VeloDomyos(Appareil):
         self._debut: Optional[bytes] = None
         self._derniere: Optional[Mesure] = None
         self._tache: Optional[asyncio.Task] = None
+        self._bouton = 0
 
     def _perdu(self, _client) -> None:
         if self._voulu:
@@ -293,13 +299,22 @@ class VeloDomyos(Appareil):
         t[10] = max(1, min(15, int(round(niveau))))
         await self._envoyer(bytes(t + [sum(t) & 0xFF]), False)
 
+    async def _depart(self) -> None:
+        """Appui sur Start : la console attend qu'on lui renvoie la sequence de depart."""
+        for trame in INIT_DOMYOS:
+            await self._envoyer(trame, True)
+
     async def _sonder(self) -> None:
         """Le velo n'envoie son etat que si on l'interroge, environ trois fois par seconde."""
         debut, tour = time.monotonic(), 0
         while self._client.is_connected:
             tour += 1  # un tour sur quatre : mise a jour de l'afficheur de la console
-            await self._envoyer(affichage_domyos(time.monotonic() - debut, self._derniere) if tour % 4 == 0
-                                else SONDE_DOMYOS, True)
+            a = self.affiche  # valeurs fournies par l'interface (vitesse recalculee, calories, duree de la seance)
+            trame = SONDE_DOMYOS
+            if tour % 4 == 0:
+                trame = (affichage_domyos(a["secondes"], self._derniere, a["vitesse"], a["calories"]) if a
+                         else affichage_domyos(time.monotonic() - debut, self._derniere))
+            await self._envoyer(trame, True)
             await asyncio.sleep(0.3)
 
     async def _envoyer(self, octets: bytes, attendre: bool) -> None:
@@ -323,6 +338,9 @@ class VeloDomyos(Appareil):
         self._debut = None
         mesure = decoder_domyos(trame) if trame and self._pret else None
         if mesure:
+            if trame[22] == 0x06 and self._bouton != 0x06:  # bouton Start de la console
+                asyncio.ensure_future(self._depart())
+            self._bouton = trame[22]
             self._derniere = mesure
             self.sur_evenement("mesure", mesure)
 
