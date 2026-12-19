@@ -20,7 +20,7 @@ const hexa = o => Array.from(o, x => x.toString(16).padStart(2, "0")).join(" ");
 const SONDE_DOMYOS = [0xf0, 0xac, 0x9c];
 
 // Trame d'affichage : l'appli renvoie a la console la duree et les valeurs a afficher.
-function affichageDomyos(secondes, m) {
+function affichageDomyos(secondes, m, calories = 0) {
   const t = [0xf0, 0xcb, 0x03, 0, 0, 0xff, 0x01, 0, 0, 0x02, 0x01, 0, 0, 0, 0x01, 0, 0, 0x01, 0x01, 0, 0, 0x01, ...FF(4)];
   const v = m.vitesse || 0, cote = Math.round(v * (v < 10 ? 100 : 10));
   t[3] = Math.floor(secondes / 60) & 0xff;
@@ -28,6 +28,8 @@ function affichageDomyos(secondes, m) {
   t[7] = cote >> 8; t[8] = cote & 0xff; t[9] = v < 10 ? 0x02 : 0x01;
   t[12] = m.fc || 0;
   t[16] = Math.min(255, Math.round(m.cadence || 0));
+  const kcal = Math.min(65535, Math.round(calories));
+  t[19] = kcal >> 8; t[20] = kcal & 0xff;
   t.push(t.reduce((s, x) => s + x, 0) & 0xff);
   return t;
 }
@@ -83,7 +85,10 @@ class ProtocoleDomyos {
     this._minuterie = setInterval(() => {  // le velo n'envoie son etat que si on l'interroge
       if (this._attente !== 0) return;
       const affichage = ++tour % 4 === 0;  // un tour sur quatre : mise a jour de l'afficheur de la console
-      this._envoyer(affichage ? affichageDomyos((Date.now() - debut) / 1000, this.derniere || {}) : SONDE_DOMYOS, true)
+      const a = this.affiche;  // valeurs fournies par l'appli (vitesse recalculee, calories, duree de la seance)
+      const trame = affichage && affichageDomyos(a ? a.secondes : (Date.now() - debut) / 1000,
+                                                 {...(this.derniere || {}), ...(a ? {vitesse: a.vitesse} : {})}, a ? a.calories : 0);
+      this._envoyer(trame || SONDE_DOMYOS, true)
         .catch(() => {});
     }, 300);
     setTimeout(() => {  // aide au diagnostic si le modele repond autrement que prevu
@@ -212,6 +217,7 @@ class VeloFtms {
       this.resMin = 1;
       this.resMax = 15;
       this.note = " (protocole Domyos, puissance estimée)";
+      this.vitesseCalculee = true;
       try {
         return await this._domyos.demarrer(serveur, surMesure, surEtat);
       } catch (err) {
@@ -252,6 +258,8 @@ class VeloFtms {
     this._domyos?.arreter();
     if (this._appareil && this._appareil.gatt.connected) this._appareil.gatt.disconnect();
   }
+
+  afficher(valeurs) { if (this._domyos) this._domyos.affiche = valeurs; }  // ce que la console doit montrer
 
   diagnostic() {
     return `Appareil : ${this.nom}\n` +

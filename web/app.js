@@ -93,7 +93,13 @@ function deconnecte(texte, perte = false) {
 }
 
 function recuMesure(m) {
+  if (appareil?.vitesseCalculee && m.puissance != null) {
+    // la vitesse de la console monte avec la resistance : on la recalcule d'apres la puissance et la pente
+    m = {...m, vitesse: m.cadence > 0 ? vitesseSurRoute(m.puissance, penteCourante()) : 0};
+  }
   Object.assign(etat, m);
+  if (appareil?.afficher) appareil.afficher({vitesse: etat.vitesse, calories: seance ? seance.calories : 0,
+                                             secondes: seance ? seance.duree : 0});
   majTuiles();
 }
 
@@ -189,6 +195,19 @@ function etapeDuProgramme(p, t) {  // [numero, resistance, secondes restantes da
     if (t < fin) return [n, p.etapes[n][1], fin - t];
   }
   return null;
+}
+
+const penteCourante = () => seance?.trajet && !enPause ? seance.trajet.penteA(seance.distance) : 0;
+
+// Vitesse (km/h) d'un cycliste de 85 kg avec son velo, pour une puissance (W) et une pente (%) donnees.
+function vitesseSurRoute(puissance, pente) {
+  const roulement = 85 * 9.81 * (pente / 100 + 0.005), air = 0.5 * 1.2 * 0.45;  // N et N/(m/s)^2
+  let bas = 0, haut = 20;  // m/s ; 72 km/h au plus
+  for (let i = 0; i < 30; i++) {
+    const v = (bas + haut) / 2;
+    if (roulement * v + air * v ** 3 < puissance) bas = v; else haut = v;
+  }
+  return bas * 3.6;
 }
 
 function tic() {  // horloge de la seance : une fois par seconde
