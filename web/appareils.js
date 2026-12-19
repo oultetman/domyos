@@ -46,7 +46,7 @@ function decoderDomyos(t) {  // trame d'etat de 26 octets -> mesure, ou null si 
 class ProtocoleDomyos {
   constructor() {
     this.longueurs = {}; this.etats = 0; this._file = Promise.resolve(); this._attente = 0;
-    this.journal = []; this.varies = 0;  // dernieres trames recues, pour le diagnostic
+    this.journal = []; this.varies = 0; this.changements = []; this._t0 = Date.now(); this.departs = 0;  // dernieres trames recues, pour le diagnostic
     this.derniere = null;
   }
 
@@ -56,8 +56,15 @@ class ProtocoleDomyos {
       "Dernière résistance demandée : " + (this.demandee ?? "aucune"),
       "Trames reçues : " + (Object.entries(this.longueurs).map(([l, n]) => `${n}×${l} octets`).join(", ") || "aucune"),
       "Dernier état décodé : " + (this.derniere ? JSON.stringify(this.derniere) : "aucun"),
-      "Dernières trames différentes :", ...this.journal,
+      `Bouton Start de la console vu : ${this.departs} fois`,
+      "Changements d'état (instant, trame) :", ...this.changements,
+      "Autres trames :", ...this.journal,
     ].join("\n");
+  }
+
+  _depart() {  // appui sur Start : la console attend qu'on lui renvoie la sequence de depart
+    this.departs++;
+    for (const trame of INIT_DOMYOS) this._envoyer(trame, true).catch(() => {});
   }
 
   async demarrer(serveur, surMesure, surEtat) {
@@ -88,8 +95,8 @@ class ProtocoleDomyos {
 
   _recu(o, surMesure) {
     this.longueurs[o.length] = (this.longueurs[o.length] || 0) + 1;
-    const ligne = hexa(o);
-    if (!this.journal.includes(ligne)) { this.journal.push(ligne); if (this.journal.length > 12) this.journal.shift(); }
+    const ligne = hexa(o), courante = o[0] === 0xf0 && (o[1] === 0xbc || (o[1] === 0xdb && o[2] === 0x03));
+    if (!courante && !this.journal.includes(ligne)) { this.journal.push(ligne); if (this.journal.length > 14) this.journal.shift(); }
     if (o.length === 20) {  // debut d'une trame coupee en deux par le Bluetooth
       this._debut = o[0] === 0xf0 && o[1] === 0xbc ? Array.from(o) : null;
       return;
@@ -100,7 +107,13 @@ class ProtocoleDomyos {
     const m = trame && this._pret && decoderDomyos(trame);
     if (m) {
       const ligneEtat = hexa(trame);
-      if (ligneEtat !== this._ligneEtat) { this.varies = (this.varies || 0) + 1; this._ligneEtat = ligneEtat; }
+      if (ligneEtat !== this._ligneEtat) {  // chaque changement d'etat est note, avec son instant
+        this.varies++; this._ligneEtat = ligneEtat;
+        this.changements.push(`${((Date.now() - this._t0) / 1000).toFixed(1)} s  ${ligneEtat}`);
+        if (this.changements.length > 40) this.changements.splice(10, 1);  // garde les 10 premiers et les plus recents
+      }
+      if (trame[22] === 0x06 && this._bouton !== 0x06) this._depart();  // bouton Start de la console
+      this._bouton = trame[22];
       this.etats++; this.derniere = m; surMesure(m);
     }
   }
@@ -241,7 +254,8 @@ class VeloFtms {
   }
 
   diagnostic() {
-    return this._domyos ? this._domyos.diagnostic() : "Protocole standard FTMS — rien à signaler ici.";
+    return `Appareil : ${this.nom}\n` +
+      (this._domyos ? this._domyos.diagnostic() : "Protocole standard FTMS — rien à signaler ici.");
   }
 
   async reglerResistance(niveau) {
