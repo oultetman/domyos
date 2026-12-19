@@ -229,9 +229,9 @@ def affichage_domyos(secondes: float, m: Optional[Mesure], vitesse: Optional[flo
     """Trame d'affichage : l'appli renvoie a la console la duree et les valeurs a afficher."""
     t = [0xF0, 0xCB, 0x03, 0, 0, 0xFF, 0x01, 0, 0, 0x02, 0x01, 0, 0, 0, 0x01, 0, 0, 0x01, 0x01, 0, 0, 0x01] + _FF * 4
     v = vitesse if vitesse is not None else (m.vitesse if m else 0) or 0
-    cote = round(v * (100 if v < 10 else 10))
+    cote = round(v * 10)  # toujours en dixiemes : la console ignore les centiemes
     t[3], t[4] = int(secondes // 60) & 0xFF, int(secondes % 60)
-    t[7], t[8], t[9] = cote >> 8, cote & 0xFF, 0x02 if v < 10 else 0x01
+    t[7], t[8], t[9] = cote >> 8, cote & 0xFF, 0x01
     t[12] = (m.fc if m else 0) or 0
     t[16] = min(255, round((m.cadence if m else 0) or 0))
     kcal = min(65535, round(calories))

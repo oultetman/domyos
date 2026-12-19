@@ -22,10 +22,10 @@ const SONDE_DOMYOS = [0xf0, 0xac, 0x9c];
 // Trame d'affichage : l'appli renvoie a la console la duree et les valeurs a afficher.
 function affichageDomyos(secondes, m, calories = 0) {
   const t = [0xf0, 0xcb, 0x03, 0, 0, 0xff, 0x01, 0, 0, 0x02, 0x01, 0, 0, 0, 0x01, 0, 0, 0x01, 0x01, 0, 0, 0x01, ...FF(4)];
-  const v = m.vitesse || 0, cote = Math.round(v * (v < 10 ? 100 : 10));
+  const v = m.vitesse || 0, cote = Math.round(v * 10);  // toujours en dixiemes : la console ignore les centiemes
   t[3] = Math.floor(secondes / 60) & 0xff;
   t[4] = Math.floor(secondes % 60);
-  t[7] = cote >> 8; t[8] = cote & 0xff; t[9] = v < 10 ? 0x02 : 0x01;
+  t[7] = cote >> 8; t[8] = cote & 0xff; t[9] = 0x01;
   t[12] = m.fc || 0;
   t[16] = Math.min(255, Math.round(m.cadence || 0));
   const kcal = Math.min(65535, Math.round(calories));
