@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icone.svg" type="image/svg+xml">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 <header>
@@ -52,7 +52,7 @@
     <div id="carte-seance" class="carte petite" hidden></div>
     <canvas id="graphe"></canvas>
     <details id="diagnostic">
-      <summary>Diagnostic Bluetooth — version 10</summary>
+      <summary>Diagnostic Bluetooth — version 11</summary>
       <button id="b-copier-diag">Copier</button>
       <pre id="texte-diag">Connectez le vélo, pédalez quelques secondes, puis recopiez ce texte.</pre>
     </details>
@@ -79,6 +79,7 @@
       <select id="choix-trajet" aria-label="Mes trajets"></select>
       <button id="b-enregistrer-trajet">Enregistrer</button>
       <button id="b-supprimer-trajet">Supprimer</button>
+      <button id="b-exporter-gpx">Exporter GPX</button>
     </div>
     <div class="ligne serre">
       <label>Résistance à plat <input id="res-plat" type="number" min="1" max="32" value="4"></label>
@@ -120,8 +121,8 @@
 </nav>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="trajet.js?v=10"></script>
-<script src="appareils.js?v=10"></script>
-<script src="app.js?v=10"></script>
+<script src="trajet.js?v=11"></script>
+<script src="appareils.js?v=11"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

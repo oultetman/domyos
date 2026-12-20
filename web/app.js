@@ -512,6 +512,20 @@ $("#b-calculer").onclick = async () => {
   $("#b-calculer").disabled = false;
 };
 $("#b-gpx").onclick = () => $("#fichier-gpx").click();
+$("#b-exporter-gpx").onclick = async () => {
+  if (!trajet) return message("Affichez d'abord un trajet (itinéraire calculé ou trajet enregistré)");
+  const fichier = new File([ecrireGpx(trajet)], nomDeFichier(trajet.nom) + ".gpx", {type: "application/gpx+xml"});
+  if (navigator.canShare?.({files: [fichier]})) {  // telephone : menu de partage (e-mail, Drive…)
+    try { return await navigator.share({files: [fichier], title: trajet.nom}); }
+    catch (e) { if (e.name === "AbortError") return; }  // partage annule ; autre erreur : on telecharge
+  }
+  const lien = document.createElement("a");
+  lien.href = URL.createObjectURL(fichier);
+  lien.download = fichier.name;
+  lien.click();
+  setTimeout(() => URL.revokeObjectURL(lien.href), 5000);
+  message(`Trajet exporté : ${fichier.name}`);
+};
 $("#fichier-gpx").onchange = async e => {
   const f = e.target.files[0];
   e.target.value = "";

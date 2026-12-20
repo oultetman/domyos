@@ -183,12 +183,36 @@ def charger_gpx(chemin: str) -> Trajet:
             break
     if len(points) < 2:
         raise RuntimeError("aucune trace dans ce fichier GPX")
+    # le nom inscrit dans le fichier (celui du trajet exporte) passe avant le nom du fichier
+    nom = Path(chemin).stem
+    for parent in racine.iter():
+        if parent.tag.rsplit("}", 1)[-1] in ("trk", "rte"):
+            titre = next((c.text for c in parent if c.tag.rsplit("}", 1)[-1] == "name" and c.text), None)
+            if titre and titre.strip():
+                nom = titre.strip()
+            break
     if all(h is not None for h in heures) and heures[-1] > heures[0]:  # trace horodatee : video possible
         temps = [h - heures[0] for h in heures]
         for i in range(1, len(temps)):  # horaires parfois desordonnes de quelques secondes
             temps[i] = max(temps[i], temps[i - 1])
-        return Trajet(Path(chemin).stem, points, temps=temps, depart=heures[0])
-    return Trajet(Path(chemin).stem, points)
+        return Trajet(nom, points, temps=temps, depart=heures[0])
+    return Trajet(nom, points)
+
+
+def ecrire_gpx(trajet: Trajet, chemin: str) -> None:
+    """Enregistre le trajet en GPX 1.1 (avec ses horaires s'il en a), lisible par les deux applis."""
+    racine = ET.Element("gpx", version="1.1", creator="Domyos Trainer", xmlns="http://www.topografix.com/GPX/1/1")
+    trace = ET.SubElement(racine, "trk")
+    ET.SubElement(trace, "name").text = trajet.nom
+    segment = ET.SubElement(trace, "trkseg")
+    horaires = trajet.temps if trajet.temps and trajet.depart is not None else None
+    for i, (lat, lon, alt) in enumerate(trajet.points):
+        point = ET.SubElement(segment, "trkpt", lat=f"{lat:.6f}", lon=f"{lon:.6f}")
+        ET.SubElement(point, "ele").text = f"{alt:.1f}"
+        if horaires:
+            heure = datetime.fromtimestamp(trajet.depart + horaires[i], timezone.utc)
+            ET.SubElement(point, "time").text = heure.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    ET.ElementTree(racine).write(chemin, encoding="utf-8", xml_declaration=True)
 
 
 def _secondes(heure: str | None) -> float | None:

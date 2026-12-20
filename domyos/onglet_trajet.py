@@ -52,6 +52,7 @@ class OngletTrajet:
         self.b_calcul.pack(side="left")
         ttk.Button(haut, text="Annuler le point", command=self._annuler_point).pack(side="left", padx=4)
         ttk.Button(haut, text="Importer un GPX…", command=self._importer_gpx).pack(side="left", padx=4)
+        ttk.Button(haut, text="Exporter en GPX…", command=self._exporter_gpx).pack(side="left")
         self.satellite = False
         self.b_satellite = ttk.Button(haut, text="Vue satellite", command=self._basculer_satellite)
         self.b_satellite.pack(side="right")
@@ -218,6 +219,20 @@ class OngletTrajet:
             self.info_trajet.set(f"Itinéraire impossible : {resultat}")
             return
         self._afficher_trajet(resultat)
+
+    def _exporter_gpx(self) -> None:
+        if not self.trajet:
+            messagebox.showinfo("GPX", "Affichez d'abord un trajet : itinéraire calculé ou trajet enregistré.")
+            return
+        nom = "".join(c if c.isalnum() or c in " -_" else "_" for c in self.trajet.nom).strip() or "trajet"
+        chemin = filedialog.asksaveasfilename(defaultextension=".gpx", initialfile=nom + ".gpx",
+                                              filetypes=[("Trace GPX", "*.gpx")])
+        if not chemin:
+            return
+        try:
+            T.ecrire_gpx(self.trajet, chemin)
+        except OSError as e:
+            messagebox.showerror("GPX", f"Enregistrement impossible : {e}")
 
     def _importer_gpx(self) -> None:
         if self._trajet_en_cours():

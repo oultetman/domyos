@@ -111,5 +111,23 @@ function lireGpx(texte, nom) {
     return [parseFloat(n.getAttribute("lat")), parseFloat(n.getAttribute("lon")), ele ? parseFloat(ele.textContent) || 0 : 0];
   }).filter(p => isFinite(p[0]) && isFinite(p[1]));
   if (points.length < 2) throw new Error("aucune trace dans ce fichier GPX");
-  return new Trajet(nom, points);
+  // le nom inscrit dans le fichier (celui du trajet exporte) passe avant le nom du fichier
+  const titre = [...doc.getElementsByTagNameNS("*", "name")].find(n => /^(trk|rte)$/.test(n.parentNode.localName));
+  return new Trajet(titre?.textContent.trim() || nom, points);
 }
+
+function ecrireGpx(trajet) {  // texte GPX 1.1 du trajet, lisible par les deux applis et les autres applis de velo
+  const xml = t => String(t).replace(/[<>&"]/g, c => ({"<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;"})[c]);
+  const pts = trajet.points.map(p =>
+    `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}"><ele>${(p[2] || 0).toFixed(1)}</ele></trkpt>`).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Domyos Trainer" xmlns="http://www.topografix.com/GPX/1/1">
+<trk><name>${xml(trajet.nom)}</name><trkseg>
+${pts}
+</trkseg></trk>
+</gpx>
+`;
+}
+
+const nomDeFichier = nom => (nom.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9]+/g, "_")
+  .replace(/^_|_$/g, "") || "trajet");
