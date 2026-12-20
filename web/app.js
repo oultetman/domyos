@@ -120,7 +120,14 @@ $("#b-plus").onclick = () => surTrajet() ? changerRapport(+1) : changerResistanc
 
 // ------------------------------------------------- vitesses virtuelles (sur un trajet)
 // Comme un derailleur : un petit rapport allege la resistance (on monte moins vite), un grand la durcit.
-const RAPPORTS = 7, RAPPORT_NEUTRE = 4, PAS_RAPPORT = 1.15;
+// Route : 7 vitesses. VTT : 12 vitesses, dont cinq petits rapports de plus pour les fortes pentes.
+// La vitesse « neutre » donne la resistance du trajet telle quelle ; chaque cran la change d'environ 15 %.
+const VELOS = {route: {rapports: 7, neutre: 4}, vtt: {rapports: 12, neutre: 9}};
+const PAS_RAPPORT = 1.15;
+let RAPPORTS = 7, RAPPORT_NEUTRE = 4;
+function choisirVelo() {
+  ({rapports: RAPPORTS, neutre: RAPPORT_NEUTRE} = VELOS[$("#type-velo").value] || VELOS.route);
+}
 let rapport = RAPPORT_NEUTRE, dernierReglage = 0, synchro = false;
 const surTrajet = () => !!seance?.trajet;
 
@@ -183,6 +190,7 @@ async function demarrer({programme = null, trajet: t = null}) {
   if (!appareil || seance) return;
   seance = {debut: new Date().toISOString(), duree: 0, distance: 0, calories: 0, points: [], programme, trajet: t};
   enPause = false;
+  choisirVelo();
   rapport = RAPPORT_NEUTRE;
   try { verrou = await navigator.wakeLock?.request("screen"); } catch (e) { /* ecran non verrouillable */ }
   allerPage("seance");
@@ -569,7 +577,7 @@ $("#b-supprimer-trajet").onclick = () => {
   effacerTrajet();
   majListeTrajets();
 };
-for (const id of ["res-plat", "res-pct"]) {
+for (const id of ["res-plat", "res-pct", "type-velo"]) {
   $("#" + id).value = stock.lire(id, $("#" + id).value);
   $("#" + id).onchange = e => stock.ecrire(id, e.target.value);
 }
