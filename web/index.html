@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icone.svg" type="image/svg+xml">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <header>
@@ -32,12 +32,14 @@
       <div class="tuile"><small>Distance</small><b id="t-distance">--</b><i>km</i></div>
       <div class="tuile"><small>Énergie</small><b id="t-calories">--</b><i>kcal</i></div>
       <div class="tuile"><small>Résistance</small><b id="t-resistance">--</b><i>niveau</i></div>
+      <div class="tuile vitesse" id="tuile-rapport" hidden><small>Vitesse</small><b id="t-rapport">--</b><i id="t-rapports"></i></div>
     </div>
 
     <div class="ligne">
       <span id="titre-res">Résistance</span>
       <button id="b-moins" class="rond" disabled>−</button>
       <input id="curseur" type="range" min="1" max="16" value="1" disabled>
+      <div id="pignons" hidden></div>
       <button id="b-plus" class="rond" disabled>+</button>
     </div>
 
@@ -52,7 +54,7 @@
     <div id="carte-seance" class="carte petite" hidden></div>
     <canvas id="graphe"></canvas>
     <details id="diagnostic">
-      <summary>Diagnostic Bluetooth — version 11</summary>
+      <summary>Diagnostic Bluetooth — version 12</summary>
       <button id="b-copier-diag">Copier</button>
       <pre id="texte-diag">Connectez le vélo, pédalez quelques secondes, puis recopiez ce texte.</pre>
     </details>
@@ -121,8 +123,8 @@
 </nav>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="trajet.js?v=11"></script>
-<script src="appareils.js?v=11"></script>
-<script src="app.js?v=11"></script>
+<script src="trajet.js?v=12"></script>
+<script src="appareils.js?v=12"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>

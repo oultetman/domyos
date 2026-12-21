@@ -34,6 +34,13 @@ function affichageDomyos(secondes, m, calories = 0) {
   return t;
 }
 
+function distanceDomyos(metres) {  // trame qui fait afficher la distance (en dixiemes de km) par la console
+  const d = Math.min(65535, Math.round(metres / 100));
+  const t = [0xf0, 0xcd, 0x01, d >> 8, d & 0xff, 0x01, ...FF(20)];
+  t.push(t.reduce((s, x) => s + x, 0) & 0xff);
+  return t;
+}
+
 function decoderDomyos(t) {  // trame d'etat de 26 octets -> mesure, ou null si elle est incoherente
   if (t.length !== 26 || t[0] !== 0xf0) return null;
   const vitesse = ((t[6] << 8) | t[7]) / 10, cadence = t[9], resistance = Math.max(1, t[14]);
@@ -88,6 +95,7 @@ class ProtocoleDomyos {
       const a = this.affiche;  // valeurs fournies par l'appli (vitesse recalculee, calories, duree de la seance)
       const trame = affichage && affichageDomyos(a ? a.secondes : (Date.now() - debut) / 1000,
                                                  {...(this.derniere || {}), ...(a ? {vitesse: a.vitesse} : {})}, a ? a.calories : 0);
+      if (trame) this._envoyer(distanceDomyos(a ? a.distance || 0 : 0), true).catch(() => {});
       this._envoyer(trame || SONDE_DOMYOS, true)
         .catch(() => {});
     }, 300);

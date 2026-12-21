@@ -267,7 +267,7 @@ class Application(OngletTrajet, tk.Tk):
             self.etat["vitesse"] = vitesse_sur_route(m.puissance, pente) if m.cadence else 0.0
         if a:
             a.affiche = {"vitesse": self.etat.get("vitesse") or 0, "calories": s.calories if s else 0,
-                         "secondes": s.duree if s else 0}
+                         "secondes": s.duree if s else 0, "distance": s.distance if s else 0}
         self._maj_tuiles()
 
     def _recu_etat(self, texte: str) -> None:

@@ -78,3 +78,9 @@ details { color: var(--discret); font-size: 13px; }
 details summary { padding: 6px 0; cursor: pointer; }
 details pre { white-space: pre-wrap; word-break: break-all; background: var(--carte); border-radius: 8px; padding: 8px;
               font: 11px/1.4 ui-monospace, Consolas, monospace; color: var(--texte); user-select: text; }
+
+#pignons { flex: 1; height: 34px; display: flex; align-items: flex-end; gap: 4px; }
+#pignons span { flex: 1; background: var(--carte); border-radius: 3px; min-height: 6px; }
+#pignons span.engage { background: var(--vert); }
+.tuile.vitesse b { color: var(--vert); }
+[hidden] { display: none !important; }

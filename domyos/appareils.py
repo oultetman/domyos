@@ -239,6 +239,13 @@ def affichage_domyos(secondes: float, m: Optional[Mesure], vitesse: Optional[flo
     return bytes(t + [sum(t) & 0xFF])
 
 
+def distance_domyos(metres: float) -> bytes:
+    """Trame qui fait afficher la distance (en dixiemes de km) par la console."""
+    d = min(65535, round(metres / 100))
+    t = [0xF0, 0xCD, 0x01, d >> 8, d & 0xFF, 0x01] + _FF * 20
+    return bytes(t + [sum(t) & 0xFF])
+
+
 def decoder_domyos(t: bytes) -> Optional[Mesure]:
     """Trame d'etat de 26 octets de l'ancien protocole Domyos ; None si elle est incoherente."""
     if len(t) != 26 or t[0] != 0xF0:
@@ -312,6 +319,7 @@ class VeloDomyos(Appareil):
             a = self.affiche  # valeurs fournies par l'interface (vitesse recalculee, calories, duree de la seance)
             trame = SONDE_DOMYOS
             if tour % 4 == 0:
+                await self._envoyer(distance_domyos(a.get("distance", 0) if a else 0), True)
                 trame = (affichage_domyos(a["secondes"], self._derniere, a["vitesse"], a["calories"]) if a
                          else affichage_domyos(time.monotonic() - debut, self._derniere))
             await self._envoyer(trame, True)

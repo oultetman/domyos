@@ -100,7 +100,7 @@ function recuMesure(m) {
   surveillerConsole(m.resistance);
   Object.assign(etat, m);
   if (appareil?.afficher) appareil.afficher({vitesse: etat.vitesse, calories: seance ? seance.calories : 0,
-                                             secondes: seance ? seance.duree : 0});
+                                             secondes: seance ? seance.duree : 0, distance: seance ? seance.distance : 0});
   majTuiles();
 }
 
@@ -145,8 +145,23 @@ function changerRapport(sens) {
 }
 
 function majRapport() {
-  $("#titre-res").textContent = surTrajet() ? `Vitesse ${rapport}/${RAPPORTS}` : "Résistance";
-  $("#curseur").disabled = surTrajet() || !appareil?.regle;
+  const actif = surTrajet();
+  $("#titre-res").textContent = actif ? "Vitesse" : "Résistance";
+  $("#curseur").disabled = actif || !appareil?.regle;
+  $("#curseur").hidden = actif;
+  $("#tuile-rapport").hidden = !actif;
+  const pignons = $("#pignons");  // cassette : un trait par vitesse, de plus en plus haut, celui engage en vert
+  pignons.hidden = !actif;
+  if (!actif) return;
+  $("#t-rapport").textContent = rapport;
+  $("#t-rapports").textContent = `sur ${RAPPORTS}`;
+  if (pignons.children.length !== RAPPORTS)
+    pignons.replaceChildren(...Array.from({length: RAPPORTS}, (_, i) => {
+      const trait = document.createElement("span");
+      trait.style.height = `${30 + 70 * i / (RAPPORTS - 1)}%`;
+      return trait;
+    }));
+  [...pignons.children].forEach((trait, i) => trait.classList.toggle("engage", i === rapport - 1));
 }
 
 // Boutons + / − de la console : le velo change alors lui-meme de resistance, sans que l'appli l'ait demande.
